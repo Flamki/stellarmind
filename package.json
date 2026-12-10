@@ -1,4 +1,3 @@
-
 {
   "name": "stellarmind",
   "version": "1.0.0",
@@ -38,7 +37,7 @@
     "test:recovery": "node tests/run-history-recovery.test.js",
     "test:pagination": "node tests/run-history-pagination.test.js && node tests/idempotency.test.js && node tests/model-provenance.test.js",
     "test:demo": "node src/demo.js",
-    "prepare": "husky",
+    "prepare": "node scripts/prepare-hooks.mjs",
     "test:readiness": "node tests/wallet-readiness.test.js",
     "test:submission": "node tests/submission-coordinator.test.js",
     "test:operations": "node tests/transaction-operations.test.js",

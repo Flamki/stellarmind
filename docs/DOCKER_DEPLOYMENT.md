@@ -81,8 +81,12 @@ The `/healthz` endpoint returns:
 1. **Build the image:**
 
    ```bash
-   docker build -t stellarmind:latest .
+   docker build --no-cache -t stellarmind:latest .
    ```
+
+   Production builds install with `npm ci --omit=dev`. `scripts/prepare-hooks.mjs` skips Husky
+   git-hook installation when `.git` or dev dependencies are absent, while keeping normal `prepare`
+   behavior and dependency lifecycle scripts intact for local contributor checkouts.
 
 2. **Run the container:**
 
