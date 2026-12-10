@@ -2056,6 +2056,7 @@
     </div>
 
     <script src="/assets/js/tx-render.js"></script>
+    <script src="/assets/js/wallet-format.js"></script>
     <script>
       let evCnt = 0,
         isRunning = false
@@ -2460,21 +2461,24 @@
       // ─── Load Wallets ───
       async function loadWallets() {
         try {
-          const w = await (await fetch('/api/wallet/balances')).json()
-          for (const [k, d] of Object.entries(w)) {
+          const data = await (await fetch('/api/wallet/balances')).json()
+          const wallets = data.wallets || {}
+          const settlementAsset = data.settlementAsset || { code: 'USDC', issuer: null }
+          const formatter = typeof globalThis !== 'undefined' ? globalThis.WalletFormat : null
+          for (const [k, d] of Object.entries(wallets)) {
             const bk = k === 'orchestrator' ? 'orch' : k
             const balEl = document.getElementById(`bal-${bk}`)
             const addrEl = document.getElementById(`addr-${bk}`)
             const mEl = document.getElementById(`mbal-${bk}`)
-            if (balEl && d.balances) {
-              const u = d.balances.find((b) => b.asset === 'USDC')
-              const x = d.balances.find((b) => b.asset === 'XLM')
-              if (u && parseFloat(u.balance) > 0) {
-                balEl.textContent = `${parseFloat(u.balance).toFixed(2)} USDC`
-                if (mEl) mEl.textContent = `${parseFloat(u.balance).toFixed(1)} USDC`
-              } else if (x) {
-                balEl.textContent = `${parseFloat(x.balance).toFixed(2)} XLM`
-                if (mEl) mEl.textContent = `${parseFloat(x.balance).toFixed(0)} XLM`
+            if (formatter) {
+              const summary = formatter.formatWalletSummary(d, settlementAsset, data.timestamp)
+              if (balEl) {
+                balEl.textContent = summary.desktopText
+                balEl.title = summary.title
+              }
+              if (mEl) {
+                mEl.textContent = summary.mobileText
+                mEl.title = summary.title
               }
             }
             if (addrEl && d.address)

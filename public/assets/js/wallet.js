@@ -1,6 +1,6 @@
 /**
  * Wallet Module
- * Handles wallet balance loading and display
+ * Handles wallet balance loading and display using WalletFormat (#170).
  */
 
 async function loadWallets() {
@@ -14,6 +14,8 @@ async function loadWallets() {
     }
 
     const wallets = data.wallets || {}
+    const settlementAsset = data.settlementAsset || { code: 'USDC', issuer: null }
+    const formatter = typeof globalThis !== 'undefined' ? globalThis.WalletFormat : null
 
     for (const [k, d] of Object.entries(wallets)) {
       const bk = k === 'orchestrator' ? 'orch' : k
@@ -21,15 +23,16 @@ async function loadWallets() {
       const addrEl = document.getElementById(`addr-${bk}`)
       const mEl = document.getElementById(`mbal-${bk}`)
 
-      // Check if wallet data is available
       if (!d.available) {
-        // Show error state
+        const errorMsg = getBalanceErrorMessage(d.errorType)
+        const summary = formatter
+          ? formatter.formatWalletSummary(d, settlementAsset, data.timestamp)
+          : { title: d.error || errorMsg }
         if (balEl) {
-          const errorMsg = getBalanceErrorMessage(d.errorType)
-          balEl.innerHTML = `<span style="color:var(--red)" title="${d.error}">${errorMsg}</span>`
+          balEl.innerHTML = `<span style="color:var(--red)" title="${summary.title}">${errorMsg}</span>`
         }
         if (mEl) {
-          mEl.innerHTML = `<span style="color:var(--red)" title="${d.error}">⚠️ Unavailable</span>`
+          mEl.innerHTML = `<span style="color:var(--red)" title="${summary.title}">${errorMsg}</span>`
         }
         if (addrEl && d.address) {
           addrEl.textContent = `${d.address.slice(0, 6)}...${d.address.slice(-4)}`
@@ -37,22 +40,30 @@ async function loadWallets() {
         continue
       }
 
-      // Show balance data
-      if (balEl && d.balances) {
-        const u = d.balances.find((b) => b.asset === 'USDC')
-        const x = d.balances.find((b) => b.asset === 'XLM')
-
-        if (u && parseFloat(u.balance) > 0) {
-          balEl.textContent = `${parseFloat(u.balance).toFixed(2)} USDC`
-          if (mEl) mEl.textContent = `${parseFloat(u.balance).toFixed(1)} USDC`
-        } else if (x) {
-          balEl.textContent = `${parseFloat(x.balance).toFixed(2)} XLM`
-          if (mEl) mEl.textContent = `${parseFloat(x.balance).toFixed(0)} XLM`
-        } else {
-          // Empty but valid account
-          balEl.textContent = '0.00 XLM'
-          if (mEl) mEl.textContent = '0 XLM'
+      if (formatter) {
+        const summary = formatter.formatWalletSummary(d, settlementAsset, data.timestamp)
+        if (balEl) {
+          balEl.textContent = summary.desktopText
+          balEl.title = summary.title
         }
+        if (mEl) {
+          mEl.textContent = summary.mobileText
+          mEl.title = summary.title
+        }
+      } else if (balEl && d.balances) {
+        const u = d.balances.find(
+          (b) =>
+            b.asset === settlementAsset.code &&
+            (!settlementAsset.issuer || b.issuer === settlementAsset.issuer)
+        )
+        const x = d.balances.find((b) => b.asset === 'XLM')
+        const uText = u
+          ? `${u.balance} ${settlementAsset.code}`
+          : `No ${settlementAsset.code} trustline`
+        const xText = x ? `${x.balance} XLM` : '0.00 XLM'
+        const combined = `${uText} / ${xText}`
+        balEl.textContent = combined
+        if (mEl) mEl.textContent = combined
       }
 
       if (addrEl && d.address) {
@@ -61,12 +72,15 @@ async function loadWallets() {
     }
   } catch (err) {
     console.error('Failed to load wallets:', err)
-    // Show error state on all wallet displays
     const walletKeys = ['server', 'orch', 'buyer']
     for (const bk of walletKeys) {
       const balEl = document.getElementById(`bal-${bk}`)
+      const mEl = document.getElementById(`mbal-${bk}`)
       if (balEl) {
         balEl.innerHTML = '<span style="color:var(--red)" title="Network error">⚠️ Error</span>'
+      }
+      if (mEl) {
+        mEl.innerHTML = '<span style="color:var(--red)" title="Network error">⚠️ Error</span>'
       }
     }
   }
