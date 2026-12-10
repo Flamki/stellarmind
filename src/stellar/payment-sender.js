@@ -22,6 +22,7 @@
 
 import { Asset, Keypair, Memo, Operation, TransactionBuilder } from '@stellar/stellar-sdk'
 import { SubmissionQueueError } from './submission-coordinator.js'
+import { normalizeNetworkFee, resolveDirectFeeStroops } from './fee-policy.js'
 
 const TX_TIMEOUT_SECONDS = 30
 // A transaction past its max time can never be applied; wait this long past it
@@ -67,10 +68,12 @@ export function createPaymentSender({
   maxAttempts = 2,
   resolveChecks = 3,
   resolveDelayMs = 2000,
+  feeStroops,
   now = Date.now,
   sleep = defaultSleep,
   logger = console,
 }) {
+  const feePolicy = resolveDirectFeeStroops(feeStroops)
   /** account -> { hash, expiresAt } of a submission whose outcome is not known yet. */
   const uncertain = new Map()
 
@@ -82,7 +85,13 @@ export function createPaymentSender({
     for (let check = 0; check < resolveChecks; check += 1) {
       try {
         const found = await lookupTransaction(record.hash)
-        if (found?.found) return { state: 'confirmed', ledger: found.ledger }
+        if (found?.found) {
+          return {
+            state: 'confirmed',
+            ledger: found.ledger,
+            fee_charged: found.fee_charged ?? found.feeCharged,
+          }
+        }
         if (now() >= record.expiresAt + EXPIRY_GRACE_MS) return { state: 'not_applied' }
       } catch (err) {
         logger.warn?.(`Could not look up transaction ${record.hash}: ${err.message}`)
@@ -126,7 +135,7 @@ export function createPaymentSender({
       try {
         const loaded = await loadAccount(account)
         const builder = new TransactionBuilder(loaded, {
-          fee: '100',
+          fee: String(feePolicy.stroops),
           networkPassphrase: passphrase,
         })
         builder.addOperation(
@@ -155,11 +164,14 @@ export function createPaymentSender({
 
       try {
         const result = await submitTransaction(tx)
+        const networkFee = normalizeNetworkFee(result.fee_charged ?? result.feeCharged)
         return outcomeOf(base, {
           success: true,
           outcome: 'confirmed',
           txHash: result.hash || txHash,
           ledger: result.ledger,
+          feeCharged: networkFee.stroops,
+          networkFee,
           explorerUrl: explorerUrl(result.hash || txHash),
         })
       } catch (err) {
@@ -181,12 +193,15 @@ export function createPaymentSender({
         const record = { hash: txHash, expiresAt }
         const resolved = await resolve(record)
         if (resolved.state === 'confirmed') {
+          const networkFee = normalizeNetworkFee(resolved.fee_charged ?? resolved.feeCharged)
           return outcomeOf(base, {
             success: true,
             outcome: 'confirmed',
             reconciled: true,
             txHash,
             ledger: resolved.ledger,
+            feeCharged: networkFee.stroops,
+            networkFee,
             explorerUrl: explorerUrl(txHash),
           })
         }
@@ -197,6 +212,7 @@ export function createPaymentSender({
             outcome: 'unknown',
             errorType: 'SUBMISSION_UNCERTAIN',
             error: err.message,
+            networkFee: normalizeNetworkFee(null, 'pending'),
             txHash,
           })
         }

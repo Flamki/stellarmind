@@ -19,6 +19,91 @@ function formatSettlementLabel(item) {
   return 'unsettled'
 }
 
+function escapeHtmlSafe(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function formatXlmAmount(xlm) {
+  if (xlm === null || xlm === undefined || xlm === '') return 'unknown'
+  const str = String(xlm).trim()
+  if (!/^\d+(?:\.\d+)?$/.test(str)) return 'unknown'
+  if (!str.includes('.')) return `${str} XLM`
+  return `${str.replace(/0+$/, '').replace(/\.$/, '')} XLM`
+}
+
+function formatNetworkFeeLabel(fee) {
+  if (!fee || typeof fee !== 'object') return null
+  if (fee.status === 'charged' && fee.xlm) return formatXlmAmount(fee.xlm)
+  if (fee.status === 'pending' || fee.status === 'unknown') return fee.status
+  return 'unknown'
+}
+
+function isPendingAttempt(attempt) {
+  return attempt?.outcome === 'pending' || attempt?.outcome === 'unknown'
+}
+
+function resolveStepNetworkFee(item) {
+  if (!item || typeof item !== 'object') return null
+  if (item.networkFee) return item.networkFee
+  if (item.settlement?.networkFee) return item.settlement.networkFee
+  if (isPendingAttempt(item.paymentAttempt)) {
+    return (
+      item.paymentAttempt.networkFee || {
+        status: 'pending',
+        stroops: null,
+        xlm: null,
+        asset: 'XLM',
+      }
+    )
+  }
+  return null
+}
+
+function collectRunNetworkFees(run) {
+  const entries = []
+  const seen = new Set()
+  const pushFee = (key, fee) => {
+    if (!fee) return
+    if (key && seen.has(key)) return
+    if (key) seen.add(key)
+    entries.push(fee)
+  }
+
+  for (const p of run?.payments || []) {
+    const key = p?.paymentAttempt?.id
+      ? `attempt:${p.paymentAttempt.id}`
+      : p?.txHash
+        ? `tx:${p.txHash}`
+        : null
+    pushFee(key, p?.networkFee || p?.settlement?.networkFee || null)
+  }
+
+  for (const x of run?.results || []) {
+    if (x?.skipped) continue
+    const key = x?.paymentAttempt?.id
+      ? `attempt:${x.paymentAttempt.id}`
+      : x?.txHash
+        ? `tx:${x.txHash}`
+        : null
+    pushFee(key, resolveStepNetworkFee(x))
+  }
+
+  for (const pa of run?.paymentAttempts || []) {
+    const key = pa?.id ? `attempt:${pa.id}` : pa?.txHash ? `tx:${pa.txHash}` : null
+    const fee =
+      pa?.networkFee ||
+      (isPendingAttempt(pa) ? { status: 'pending', stroops: null, xlm: null, asset: 'XLM' } : null)
+    pushFee(key, fee)
+  }
+
+  return entries
+}
+
 function setResultTag(text, tone = '') {
   const tag = document.getElementById('result-tag')
   tag.textContent = text
@@ -125,9 +210,11 @@ function showResult(r) {
       const provenanceLabel = formatProvenanceLabel(x.provenance)
       details += `\n--- ${x.agentName} ${provenanceLabel} (${x.cost} ${x.currency}) ---\n${x.output}\n`
     }
+    const stepFee = formatNetworkFeeLabel(resolveStepNetworkFee(x))
+    const stepFeeText = stepFee ? `; network fee ${stepFee}` : ''
     details += x.skipped
       ? `\n[SKIPPED] ${x.agentId}: ${x.reason}\n`
-      : `\n--- ${x.agentName} (quoted ${x.cost} ${x.currency}; settled ${formatSettlementLabel(x)}) ---\n${x.output}\n`
+      : `\n--- ${x.agentName} (quoted ${x.cost} ${x.currency}; settled ${formatSettlementLabel(x)}${stepFeeText}) ---\n${x.output}\n`
   }
 
   const demoNotice = hasDemoResults
@@ -143,10 +230,17 @@ function showResult(r) {
     )
     .join(' ')
 
+  const networkFees = collectRunNetworkFees(r)
+  const networkFeeLabel =
+    networkFees.length === 0
+      ? null
+      : networkFees.map((f) => formatNetworkFeeLabel(f) || 'unknown').join(', ')
+
   ch.innerHTML = `
     <div class="chip">Agents: <span class="v">${r.agentsUsed || 0}</span></div>
     <div class="chip">Quoted: <span class="v">${r.quotedTotal || r.totalSpent || '0'} USDC</span></div>
     <div class="chip">Settled: <span class="v">${formatAssetTotals(r.settledTotals)}</span></div>
+    ${networkFeeLabel ? `<div class="chip">Network fee: <span class="v">${escapeHtmlSafe(networkFeeLabel)}</span></div>` : ''}
     <div class="chip">TXs: <span class="v">${r.txCount || 0}</span></div>
     <div class="chip">Protocol: <span class="v">${r.paymentProtocol || 'stellar'}</span></div>
     <div class="chip">Time: <span class="v">${r.elapsed || '-'}</span></div>
@@ -375,6 +469,22 @@ function renderRunDetail(run) {
           explorerUrl: pa.explorerUrl,
           amount: pa.settledAmount ?? pa.amount,
           asset: pa.settledAsset ?? pa.currency,
+          networkFee: pa.networkFee || null,
+        })
+      } else if (isPendingAttempt(pa)) {
+        payments.push({
+          method: pa.method,
+          txHash: pa.txHash || null,
+          explorerUrl: pa.explorerUrl || null,
+          amount: null,
+          asset: null,
+          pending: true,
+          networkFee: pa.networkFee || {
+            status: 'pending',
+            stroops: null,
+            xlm: null,
+            asset: 'XLM',
+          },
         })
       }
     }
@@ -383,16 +493,25 @@ function renderRunDetail(run) {
     paymentSection.style.display = 'block'
     document.getElementById('detail-payments').innerHTML = payments
       .map((p) => {
-        const hash = p.txHash || '—'
-        const url = p.explorerUrl || `https://stellar.expert/explorer/testnet/tx/${hash}`
+        const hash = p.txHash || null
+        const url =
+          p.explorerUrl || (hash ? `https://stellar.expert/explorer/testnet/tx/${hash}` : null)
         const settled =
           p.amount !== undefined && p.amount !== null
             ? `${p.amount} ${p.asset || ''}`.trim()
-            : 'amount not recorded'
+            : p.pending
+              ? 'pending confirmation'
+              : 'amount not recorded'
+        const feeText = formatNetworkFeeLabel(p.networkFee)
+        const feeHtml = feeText ? `<span>network fee: ${escapeHtmlSafe(feeText)}</span>` : ''
+        const linkHtml = hash
+          ? `<a href="${escapeHtmlSafe(url)}" target="_blank" rel="noopener">${escapeHtmlSafe(hash.slice(0, 12))}...${escapeHtmlSafe(hash.slice(-8))}</a>`
+          : '<span>pending tx</span>'
         return `<div class="payment-item">
-          <span>${escapeHtml(settled)}</span>
-          <span>${escapeHtml(p.method || 'unknown')}</span>
-          <a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(hash.slice(0, 12))}...${escapeHtml(hash.slice(-8))}</a>
+          <span>${escapeHtmlSafe(settled)}</span>
+          <span>${escapeHtmlSafe(p.method || 'unknown')}</span>
+          ${feeHtml}
+          ${linkHtml}
         </div>`
       })
       .join('')

@@ -299,6 +299,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
           quotedIssuer: quote.issuer,
           quotedNetwork: quote.network,
           quotedAmountExact: quote.amountExact,
+          networkFee: settlement ? settlement.networkFee : null,
           settledAmount: settlement ? settlement.amount : null,
           settledAsset: settlement ? settlement.asset : null,
           settledIssuer: settlement ? settlement.issuer : null,
@@ -500,6 +501,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
       network: quote.network,
       amount: quote.amount,
       txHash,
+      feeCharged: paymentResult.feeCharged ?? paymentResult.networkFee,
       explorerUrl: paymentResult.explorerUrl || buildExplorerUrl(txHash),
       policy: XLM_FALLBACK_POLICY.id,
     })
@@ -561,6 +563,17 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
     // Quote vs settlement, kept explicitly separate (#130).
     quote,
     settlement: settled ? settlement : null,
+    networkFee:
+      settled && settlement
+        ? settlement.networkFee
+        : paymentReconciliationRequired
+          ? paymentAttempt.networkFee || {
+              status: 'pending',
+              stroops: null,
+              xlm: null,
+              asset: 'XLM',
+            }
+          : null,
     quotedAmount: quote.amount,
     quotedAsset: quote.asset,
     quotedIssuer: quote.issuer,
@@ -929,6 +942,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       quotedNetwork: agentResponse.quotedNetwork ?? null,
       quotedAmountExact: agentResponse.quotedAmountExact || null,
       settlement: agentResponse.settlement || null,
+      networkFee:
+        agentResponse.networkFee ||
+        agentResponse.settlement?.networkFee ||
+        agentResponse.paymentAttempt?.networkFee ||
+        null,
       settledAmount: agentResponse.settledAmount ?? null,
       settledAsset: agentResponse.settledAsset ?? null,
       settledIssuer: agentResponse.settledIssuer ?? null,
@@ -976,6 +994,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       // The step's payment attempt, persisted by the route as soon as it
       // is observed so it survives a crash before completeRun (#131).
       paymentAttempt: agentResponse.paymentAttempt || null,
+      networkFee:
+        agentResponse.networkFee ||
+        agentResponse.settlement?.networkFee ||
+        agentResponse.paymentAttempt?.networkFee ||
+        null,
       timestamp: new Date().toISOString(),
     })
 

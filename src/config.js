@@ -2,6 +2,7 @@ import dotenv from 'dotenv'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { resolveNetworkProfile } from './stellar/network.js'
+import { resolveDirectFeeStroops } from './stellar/fee-policy.js'
 
 dotenv.config({
   path: fileURLToPath(new URL('../.env', import.meta.url)),
@@ -105,6 +106,7 @@ export const config = {
   // Direct-payment submissions from one payer account are serialised in this process.
   // Waiting is bounded: queue depth per account, time spent waiting for a turn, and
   // total submit attempts per payment (first try included).
+  paymentFeeStroops: resolveDirectFeeStroops(process.env.STELLAR_DIRECT_FEE_STROOPS).stroops,
   submission: {
     maxQueueDepth: Math.max(1, toNumberOr(process.env.SUBMISSION_MAX_QUEUE_DEPTH, 20)),
     maxWaitMs: Math.max(0, toNumberOr(process.env.SUBMISSION_MAX_WAIT_MS, 60000)),
