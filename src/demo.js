@@ -9,6 +9,7 @@ import { AGENTS } from './agents/registry.js'
 import { orchestrate } from './agents/orchestrator.js'
 import { getBalance } from './stellar/wallet.js'
 import { explorerTxUrl } from './stellar/network.js'
+import { getOfflineWalletBalances, isOfflineDemoEnabled } from './offline-demo.js'
 
 async function main() {
   console.log(`
@@ -28,8 +29,17 @@ async function main() {
     console.log()
   }
 
+  const offline = isOfflineDemoEnabled(config)
+
   // Step 2: Show wallet balances
-  if (config.orchestratorAddress) {
+  if (offline) {
+    console.log('💰 Wallet Balances (Offline Demo Stub):')
+    console.log('─'.repeat(60))
+    const stubWallets = getOfflineWalletBalances(config.networkProfile)
+    console.log(`  Orchestrator: ${JSON.stringify(stubWallets.wallets.orchestrator)}`)
+    console.log(`  Server:       ${JSON.stringify(stubWallets.wallets.server)}`)
+    console.log()
+  } else if (config.orchestratorAddress) {
     console.log('💰 Wallet Balances:')
     console.log('─'.repeat(60))
     const oBal = await getBalance(config.orchestratorAddress)
@@ -78,7 +88,7 @@ async function main() {
     }
 
     try {
-      const result = await orchestrate(task, budget, logEvent)
+      const result = await orchestrate(task, budget, logEvent, { offlineDemo: offline })
 
       console.log(`\n  📊 Result Summary:`)
       console.log(`     Agents used: ${result.agentsUsed}`)
@@ -95,7 +105,11 @@ async function main() {
       for (const p of result.payments) {
         if (p.txHash && p.txHash !== 'simulated') {
           allTxHashes.push(p.txHash)
-          console.log(`     🔗 TX: ${p.explorerUrl}`)
+          console.log(
+            p.synthetic
+              ? `     🧾 Synthetic Receipt: ${p.txHash} (offline stub, no explorer link)`
+              : `     🔗 TX: ${p.explorerUrl}`
+          )
         }
       }
     } catch (err) {
@@ -103,20 +117,32 @@ async function main() {
     }
   }
 
-  // Step 4: Print all TX hashes
+  // Step 4: Print all TX hashes / synthetic receipts
   console.log(`\n${'═'.repeat(60)}`)
-  console.log(`📜 All Stellar ${config.networkProfile.label} Transaction Hashes:`)
+  if (offline) {
+    console.log('🧾 All Synthetic Offline Demo Stub Receipts:')
+  } else {
+    console.log(`📜 All Stellar ${config.networkProfile.label} Transaction Hashes:`)
+  }
   console.log('─'.repeat(60))
   if (allTxHashes.length > 0) {
     allTxHashes.forEach((hash, i) => {
       console.log(`  ${i + 1}. ${hash}`)
-      console.log(`     ${explorerTxUrl(config.networkProfile, hash)}`)
+      if (offline) {
+        console.log('     (synthetic offline stub, no explorer link)')
+      } else {
+        console.log(`     ${explorerTxUrl(config.networkProfile, hash)}`)
+      }
     })
   } else {
     console.log('  No real transactions (wallets may not be configured in .env)')
   }
 
-  console.log(`\n✅ Demo complete! ${allTxHashes.length} real Stellar transactions.`)
+  console.log(
+    offline
+      ? `\n✅ Offline demo complete! ${allTxHashes.length} synthetic stub receipts (no live transactions).`
+      : `\n✅ Demo complete! ${allTxHashes.length} real Stellar transactions.`
+  )
 }
 
 main().catch((err) => {

@@ -1,4 +1,3 @@
-
 {
   "name": "stellarmind",
   "version": "1.0.0",
@@ -6,7 +5,9 @@
   "scripts": {
     "dev": "node src/server.js",
     "start": "node src/server.js",
+    "start:offline": "node src/server.js --offline",
     "demo": "node src/demo.js",
+    "demo:offline": "node src/demo.js --offline",
     "preflight": "node src/demo-preflight.js",
     "record:video": "node src/record-demo-video.js",
     "voiceover": "node src/generate-demo-voiceover.js",

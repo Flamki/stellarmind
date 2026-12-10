@@ -22,6 +22,11 @@ import { logger } from './logger.js'
 import { adminAuth } from './middleware/auth.js'
 import { registerPremiumRoutes } from './routes/premium-routes.js'
 import { registerOrchestrationRoutes } from './routes/orchestration-routes.js'
+import {
+  getOfflineWalletBalances,
+  getOfflineWalletReadiness,
+  isOfflineDemoEnabled,
+} from './offline-demo.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -252,6 +257,10 @@ export function createApp(dependencies = {}) {
   // Wallet Endpoints
   app.get('/api/wallet/balances', async (req, res, next) => {
     try {
+      if (isOfflineDemoEnabled(config)) {
+        const stub = getOfflineWalletBalances(config.networkProfile)
+        return res.json({ ...stub, correlationId: req.requestId })
+      }
       const wallets = {}
       const walletConfigs = []
 
@@ -316,6 +325,12 @@ export function createApp(dependencies = {}) {
   // a bounded cache; `?refresh=true` re-checks the network (throttled, concurrent calls share one).
   app.get('/api/wallet/readiness', async (req, res, next) => {
     try {
+      if (isOfflineDemoEnabled(config)) {
+        return res.json({
+          ...getOfflineWalletReadiness(config.networkProfile),
+          correlationId: req.requestId,
+        })
+      }
       const refresh = ['1', 'true'].includes(String(req.query.refresh).toLowerCase())
       const readiness = await getX402WalletReadiness({ refresh })
       res.json({ ...readiness, correlationId: req.requestId })
@@ -460,6 +475,7 @@ export function createApp(dependencies = {}) {
       version: '1.0.0',
       description: 'AI Agent Marketplace with x402 Micropayments on Stellar',
       status: 'online',
+      offlineDemo: isOfflineDemoEnabled(config),
       network: config.network,
       facilitator: config.facilitatorUrl,
       agents: AGENTS.length,

@@ -156,6 +156,7 @@ curl -s http://localhost:3001/api/status | jq
   "version": "1.0.0",
   "description": "AI Agent Marketplace with x402 Micropayments on Stellar",
   "status": "online",
+  "offlineDemo": false,
   "network": "stellar:testnet",
   "facilitator": "https://www.x402.org/facilitator",
   "agents": 4,
