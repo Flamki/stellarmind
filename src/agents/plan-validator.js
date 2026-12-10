@@ -38,6 +38,7 @@ export function validatePlan(rawPlan) {
   }
 
   const steps = []
+  const seenStepIds = new Set()
   for (let i = 0; i < rawPlan.subtasks.length; i++) {
     const raw = rawPlan.subtasks[i]
 
@@ -57,13 +58,72 @@ export function validatePlan(rawPlan) {
       return { valid: false, reason: `subtask_${i}_input_too_long` }
     }
 
+    let stepId = `step-${i}`
+    if (raw.stepId !== undefined) {
+      if (typeof raw.stepId !== 'string' || raw.stepId.trim().length === 0) {
+        return { valid: false, reason: `subtask_${i}_invalid_step_id` }
+      }
+      stepId = raw.stepId.trim()
+    }
+    if (seenStepIds.has(stepId)) {
+      return { valid: false, reason: `subtask_${i}_duplicate_step_id` }
+    }
+    seenStepIds.add(stepId)
+
+    let dependsOn = []
+    if (raw.dependsOn !== undefined) {
+      if (!Array.isArray(raw.dependsOn)) {
+        return { valid: false, reason: `subtask_${i}_invalid_depends_on` }
+      }
+      const deduped = []
+      const seenDeps = new Set()
+      for (const dep of raw.dependsOn) {
+        if (typeof dep !== 'string' || dep.trim().length === 0) {
+          return { valid: false, reason: `subtask_${i}_invalid_depends_on` }
+        }
+        const trimmed = dep.trim()
+        if (!seenDeps.has(trimmed)) {
+          seenDeps.add(trimmed)
+          deduped.push(trimmed)
+        }
+      }
+      dependsOn = deduped
+    }
+
+    let onDependencyFailure = 'skip'
+    if (raw.onDependencyFailure !== undefined) {
+      if (raw.onDependencyFailure !== 'skip' && raw.onDependencyFailure !== 'continue') {
+        return { valid: false, reason: `subtask_${i}_invalid_failure_policy` }
+      }
+      onDependencyFailure = raw.onDependencyFailure
+    }
+
     // Model-supplied `cost` is intentionally dropped here. Payment always
     // resolves from the registry via agentCost(agent) in orchestrator.js.
     steps.push({
-      stepId: `step-${i}`,
+      stepId,
       agentId: raw.agentId,
       input: raw.input,
+      dependsOn,
+      onDependencyFailure,
     })
+  }
+
+  const indexByStepId = new Map(steps.map((s, idx) => [s.stepId, idx]))
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]
+    for (const depId of step.dependsOn) {
+      if (!indexByStepId.has(depId)) {
+        return { valid: false, reason: `subtask_${i}_unknown_dependency` }
+      }
+      const depIndex = indexByStepId.get(depId)
+      if (depIndex === i) {
+        return { valid: false, reason: `subtask_${i}_cyclic_dependency` }
+      }
+      if (depIndex > i) {
+        return { valid: false, reason: `subtask_${i}_forward_dependency` }
+      }
+    }
   }
 
   return {

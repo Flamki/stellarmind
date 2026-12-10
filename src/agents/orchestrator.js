@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { config } from '../config.js'
 import { AGENTS, getAgentById } from './registry.js'
 import { validatePlan } from './plan-validator.js'
+import { evaluateDependencies, assembleDependencyContext } from './dependency-context.js'
 import {
   runResearch,
   runSummary,
@@ -651,6 +652,8 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   let xlmFallbackCount = 0
   let unpaidCount = 0
   let accumulatedContext = ''
+  const stepOutputsById = new Map()
+  const stepOutcomesById = new Map()
 
   const readiness = await currentWalletReadiness()
 
@@ -817,13 +820,41 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
     const agent = getAgentById(subtask.agentId)
     if (!agent) {
+      stepOutcomesById.set(subtask.stepId, 'failed')
       results.push({ agentId: subtask.agentId, stepId: subtask.stepId, error: 'Agent not found' })
+      continue
+    }
+
+    const depCheck = evaluateDependencies(subtask, stepOutcomesById)
+    if (depCheck.action === 'skip') {
+      stepOutcomesById.set(subtask.stepId, 'skipped')
+      broadcastFn?.({
+        type: 'agent_step_skipped',
+        agent: agent.name,
+        agentId: agent.id,
+        stepId: subtask.stepId,
+        reason: 'dependency_failed',
+        failedDependencies: depCheck.failedDependencies,
+        timestamp: new Date().toISOString(),
+      })
+      results.push({
+        agentId: agent.id,
+        stepId: subtask.stepId,
+        agentName: agent.name,
+        status: 'skipped',
+        skippedReason: 'dependency_failed',
+        failedDependencies: depCheck.failedDependencies,
+        cost: '0',
+        currency: agent.currency,
+        output: null,
+      })
       continue
     }
 
     const cost = agentCost(agent)
 
     if (exceedsBudget(totalSpent, cost, exactBudget)) {
+      stepOutcomesById.set(subtask.stepId, 'skipped')
       broadcastFn?.({
         ...buildBudgetLimitEvent(agent, exactBudget, totalSpent),
         timestamp: new Date().toISOString(),
@@ -832,14 +863,37 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       continue
     }
 
+    const assembledContext = assembleDependencyContext(subtask, stepOutputsById, {
+      stepOutcomesById,
+      legacyContext: accumulatedContext,
+      budget: context.dependencyContextBudget,
+    })
+
+    if (assembledContext.truncated || assembledContext.omittedSteps.length > 0) {
+      broadcastFn?.({
+        type: 'dependency_context_truncated',
+        agent: agent.name,
+        agentId: agent.id,
+        stepId: subtask.stepId,
+        truncated: assembledContext.truncated,
+        omittedSteps: assembledContext.omittedSteps,
+        includedSteps: assembledContext.includedSteps,
+        totalChars: assembledContext.totalChars,
+        budget: assembledContext.budget,
+        timestamp: new Date().toISOString(),
+      })
+    }
+
     let activeInput = subtask.input
-    if (accumulatedContext) {
+    if (assembledContext.context) {
       if (agent.id === 'summary-bot')
-        activeInput = `Summarize the following findings related to "${subtask.input}":\n\n${accumulatedContext.substring(0, 3000)}`
+        activeInput = `Summarize the following findings related to "${subtask.input}":\n\n${assembledContext.context}`
       else if (agent.id === 'analyst-bot')
-        activeInput = `Analyze this topic: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
+        activeInput = `Analyze this topic: "${subtask.input}"\n\nContext:\n${assembledContext.context}`
       else if (agent.id === 'code-bot')
-        activeInput = `Action: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
+        activeInput = `Action: "${subtask.input}"\n\nContext:\n${assembledContext.context}`
+      else if (Array.isArray(subtask.dependsOn) && subtask.dependsOn.length > 0)
+        activeInput = `${subtask.input}\n\nContext:\n${assembledContext.context}`
     }
 
     broadcastFn?.({
@@ -879,11 +933,20 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     }
 
     if (agentResponse && agentResponse.result) {
-      accumulatedContext =
+      const resultText =
         typeof agentResponse.result === 'string'
           ? agentResponse.result
           : JSON.stringify(agentResponse.result)
+      accumulatedContext = resultText
+      stepOutputsById.set(subtask.stepId, resultText)
     }
+    const stepFailed = Boolean(
+      !agentResponse ||
+      agentResponse.error ||
+      agentResponse.status === 'failed' ||
+      agentResponse.responseMeta?.empty
+    )
+    stepOutcomesById.set(subtask.stepId, stepFailed ? 'failed' : 'completed')
     totalSpent = totalSpent.plus(cost)
 
     const bucket = paymentBucket(agentResponse.paidVia)
