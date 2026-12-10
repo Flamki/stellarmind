@@ -20,6 +20,8 @@
  */
 
 /** Every attempt is in exactly one of these states. */
+import { normalizeNetworkFee } from '../stellar/fee-policy.js'
+
 export const ATTEMPT_OUTCOMES = ['pending', 'confirmed', 'failed', 'unknown']
 
 /**
@@ -101,6 +103,7 @@ export function createPaymentAttempt({
     settledNetwork: null,
     settledAmountExact: null,
     settlementPolicy: null,
+    networkFee: null,
     method,
     outcome: 'pending',
     /** Why the attempt is not confirmed. Null while pending/confirmed. */
@@ -138,9 +141,18 @@ function withOutcome(attempt, outcome, patch = {}) {
  */
 export function confirmPaymentAttempt(
   attempt,
-  { txHash = null, explorerUrl = null, proof = null, settlement = null } = {}
+  {
+    txHash = null,
+    explorerUrl = null,
+    proof = null,
+    settlement = null,
+    networkFee = null,
+    feeCharged = null,
+  } = {}
 ) {
   const settled = settlement && settlement.success === true ? settlement : null
+  const feeInput = settled?.networkFee ?? feeCharged ?? networkFee ?? null
+  const normalizedFee = feeInput !== null ? normalizeNetworkFee(feeInput) : null
   return withOutcome(attempt, 'confirmed', {
     failureReason: null,
     terminal: false,
@@ -155,8 +167,11 @@ export function confirmPaymentAttempt(
           settledNetwork: settled.network ?? null,
           settledAmountExact: settled.amountExact ?? null,
           settlementPolicy: settled.policy ?? null,
+          ...(normalizedFee ? { networkFee: normalizedFee } : {}),
         }
-      : {}),
+      : normalizedFee
+        ? { networkFee: normalizedFee }
+        : {}),
   })
 }
 
@@ -176,7 +191,11 @@ export function failPaymentAttempt(attempt, reason) {
  * settlement on its own.
  */
 export function markPaymentAttemptUnknown(attempt, reason = 'transport_error') {
-  return withOutcome(attempt, 'unknown', { failureReason: reason, terminal: false })
+  return withOutcome(attempt, 'unknown', {
+    failureReason: reason,
+    terminal: false,
+    networkFee: normalizeNetworkFee(attempt?.networkFee, 'pending'),
+  })
 }
 
 /**

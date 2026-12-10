@@ -3,6 +3,7 @@ import { config } from '../config.js'
 import { explorerTxUrl, getFriendbotUrl } from './network.js'
 import { createSubmissionCoordinator } from './submission-coordinator.js'
 import { createPaymentSender } from './payment-sender.js'
+import { normalizeNetworkFee } from './fee-policy.js'
 import { LIST_OPERATIONS_LIMIT, summarizeOperations, withDirection } from './transaction-summary.js'
 
 // One validated profile drives every network fact in this module: Horizon
@@ -211,7 +212,11 @@ const paymentSender = createPaymentSender({
   lookupTransaction: async (hash) => {
     try {
       const record = await server.transactions().transaction(hash).call()
-      return { found: true, ledger: record.ledger_attr ?? record.ledger }
+      return {
+        found: true,
+        ledger: record.ledger_attr ?? record.ledger,
+        fee_charged: record.fee_charged ?? record.feeCharged,
+      }
     } catch (err) {
       if (err?.response?.status === 404) return { found: false }
       throw err
@@ -221,6 +226,7 @@ const paymentSender = createPaymentSender({
   passphrase: profile.passphrase,
   explorerUrl: (hash) => explorerTxUrl(profile, hash),
   maxAttempts: config.submission.maxAttempts,
+  feeStroops: config.paymentFeeStroops,
   logger: console,
 })
 
@@ -288,6 +294,8 @@ export async function getTransactions(
           error,
         })
 
+        const networkFee = normalizeNetworkFee(tx.fee_charged ?? tx.feeCharged)
+
         return {
           hash: tx.hash,
           paging_token: tx.paging_token,
@@ -297,6 +305,7 @@ export async function getTransactions(
           memo: tx.memo || null,
           memo_type: tx.memo_type || null,
           feeCharged: tx.fee_charged,
+          networkFee,
           operationCount: tx.operation_count,
           operation_count: tx.operation_count,
           successful: tx.successful,
@@ -376,6 +385,8 @@ export async function getTransactionOperations(
     const hasMore = page.records.length > pageSize
     const operations = withDirection(page.records.slice(0, pageSize).map(mapOperation), account)
 
+    const networkFee = normalizeNetworkFee(tx.fee_charged ?? tx.feeCharged)
+
     return {
       success: true,
       transaction: {
@@ -385,6 +396,7 @@ export async function getTransactionOperations(
         memo: tx.memo || null,
         memo_type: tx.memo_type || null,
         feeCharged: tx.fee_charged,
+        networkFee,
         operationCount: tx.operation_count,
         successful: tx.successful,
         explorerUrl: explorerTxUrl(profile, hash),

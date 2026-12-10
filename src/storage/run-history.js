@@ -298,6 +298,7 @@ export class InMemoryRunHistoryStore {
         quotedAmount: payment.quotedAmount ?? null,
         quotedAsset: payment.quotedAsset ?? null,
         settlementPolicy: payment.settlement?.policy ?? null,
+        networkFee: payment.networkFee ?? payment.settlement?.networkFee ?? null,
       }))
 
     const completedOutput = Array.isArray(result.output)

@@ -99,17 +99,27 @@ export function resolveDirectFeeStroops(requestedStroops) {
  * @returns {{ status: 'charged'|'pending'|'unknown', stroops: string|null, xlm: string|null, asset: 'XLM' }}
  */
 export function normalizeNetworkFee(feeInput, fallbackStatus = 'unknown') {
+  const fallback = fallbackStatus === 'pending' ? 'pending' : 'unknown'
+
   if (feeInput && typeof feeInput === 'object' && 'status' in feeInput) {
     if (
       feeInput.status === 'charged' &&
       feeInput.stroops !== null &&
       feeInput.stroops !== undefined
     ) {
-      const s = String(feeInput.stroops)
-      return { status: 'charged', stroops: s, xlm: stroopsToXlm(s), asset: 'XLM' }
+      const s = String(feeInput.stroops).trim()
+      if (/^\d+$/.test(s)) {
+        return { status: 'charged', stroops: s, xlm: stroopsToXlm(s), asset: 'XLM' }
+      }
+      return { status: fallback, stroops: null, xlm: null, asset: 'XLM' }
     }
     return {
-      status: feeInput.status === 'pending' ? 'pending' : 'unknown',
+      status:
+        feeInput.status === 'pending'
+          ? 'pending'
+          : feeInput.status === 'unknown'
+            ? 'unknown'
+            : fallback,
       stroops: null,
       xlm: null,
       asset: 'XLM',
@@ -118,7 +128,7 @@ export function normalizeNetworkFee(feeInput, fallbackStatus = 'unknown') {
 
   if (feeInput === null || feeInput === undefined || feeInput === '') {
     return {
-      status: fallbackStatus === 'pending' ? 'pending' : 'unknown',
+      status: fallback,
       stroops: null,
       xlm: null,
       asset: 'XLM',
@@ -128,7 +138,7 @@ export function normalizeNetworkFee(feeInput, fallbackStatus = 'unknown') {
   const raw = String(feeInput).trim()
   if (!/^\d+$/.test(raw)) {
     return {
-      status: fallbackStatus === 'pending' ? 'pending' : 'unknown',
+      status: fallback,
       stroops: null,
       xlm: null,
       asset: 'XLM',

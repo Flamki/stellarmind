@@ -18,6 +18,46 @@
       .replaceAll("'", '&#39;')
   }
 
+  function trimXlmZeros(xlm) {
+    if (xlm === null || xlm === undefined || xlm === '') return 'unknown'
+    const str = String(xlm).trim()
+    if (!/^\d+(?:\.\d+)?$/.test(str)) return 'unknown'
+    if (!str.includes('.')) return `${str} XLM`
+    return `${str.replace(/0+$/, '').replace(/\.$/, '')} XLM`
+  }
+
+  function stroopsToDisplayXlm(stroops) {
+    const raw = String(stroops ?? '').trim()
+    if (!/^\d+$/.test(raw)) return null
+    const value = BigInt(raw)
+    const perXlm = 10_000_000n
+    const whole = value / perXlm
+    const frac = (value % perXlm).toString().padStart(7, '0')
+    return trimXlmZeros(`${whole}.${frac}`)
+  }
+
+  function formatNetworkFee(txOrFee) {
+    if (!txOrFee || typeof txOrFee !== 'object') return null
+    const fee = 'networkFee' in txOrFee ? txOrFee.networkFee : txOrFee
+    if (fee && typeof fee === 'object' && 'status' in fee) {
+      if (fee.status === 'charged' && fee.xlm) {
+        return trimXlmZeros(fee.xlm)
+      }
+      if (fee.status === 'charged' && fee.stroops !== undefined && fee.stroops !== null) {
+        return stroopsToDisplayXlm(fee.stroops) || 'unknown'
+      }
+      if (fee.status === 'pending' || fee.status === 'unknown') {
+        return fee.status
+      }
+      return 'unknown'
+    }
+    const rawFee = txOrFee.feeCharged ?? txOrFee.fee_charged
+    if (rawFee !== undefined && rawFee !== null && rawFee !== '') {
+      return stroopsToDisplayXlm(rawFee) || 'unknown'
+    }
+    return null
+  }
+
   function humanType(type) {
     return type ? String(type).replaceAll('_', ' ') : '—'
   }
@@ -89,10 +129,15 @@
         ? ` <small>(showing ${(tx.operations || []).length} of ${d.count})</small>`
         : ''
 
+    const feeLabel = formatNetworkFee(tx)
+    const feeHtml = feeLabel
+      ? `<div class="tx-fee" style="font-size:11px;color:var(--text-muted)">fee: ${escapeHtml(feeLabel)}</div>`
+      : ''
+
     return `<tr data-tx="${escapeHtml(hash)}">
           <td><a href="${escapeHtml(explorerBase + hash)}" target="_blank" rel="noopener" class="tx-hash">${escapeHtml(hash.slice(0, 10))}...${escapeHtml(hash.slice(-6))}</a></td>
           <td>${escapeHtml(d.type)}${failedBadge}${partial}${more}</td>
-          <td><span class="tx-amount">${escapeHtml(d.amount)}</span>${arrow}</td>
+          <td><span class="tx-amount">${escapeHtml(d.amount)}</span>${arrow}${feeHtml}</td>
           <td><span class="tx-memo">${escapeHtml(memo)}</span></td>
           <td><span class="tx-time">${escapeHtml(time)}</span></td>
         </tr>`
@@ -171,7 +216,9 @@
         loaded += page.operations.length
         const total = page.transaction?.operationCount
         const failed = page.transaction?.successful === false ? ' · transaction failed' : ''
-        status.textContent = `${loaded}${total ? ` of ${total}` : ''} operations${failed}`
+        const feeLabel = page.transaction ? formatNetworkFee(page.transaction) : null
+        const feeSuffix = feeLabel ? ` · network fee: ${feeLabel}` : ''
+        status.textContent = `${loaded}${total ? ` of ${total}` : ''} operations${failed}${feeSuffix}`
         moreBtn.style.display = page.hasMore ? 'inline-block' : 'none'
       } catch (err) {
         status.textContent = `Could not load operations: ${err.message}`
@@ -186,6 +233,7 @@
 
   root.TxRender = {
     escapeHtml,
+    formatNetworkFee,
     describeTransaction,
     renderTxRow,
     renderOperationRows,
