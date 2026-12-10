@@ -54,6 +54,7 @@ import {
   XLM_FALLBACK_POLICY,
 } from './settlement.js'
 import { normalizeContent } from './response-normalization.js'
+import { buildCorrelationEnvelope, buildCorrelationHeaders } from './correlation.js'
 
 // const anthropic = ... (imported from services.js)
 
@@ -187,16 +188,26 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   let x402FailureReason = null
 
   if (activeX402Fetch && endpointFn) {
+    const stepCorr = buildCorrelationEnvelope({
+      correlationId: context.correlationId,
+      runId: context.runId || context.correlationId,
+      stepId: context.currentStepId || agent.id,
+      attempt: context.attempt || 1,
+    })
+    const correlationHeaders = buildCorrelationHeaders(stepCorr)
     try {
       const url = `${baseUrl}${endpointFn(input)}`
       logger.info('x402_request_start', {
-        correlationId: context.correlationId,
+        correlationId: stepCorr.correlationId,
+        runId: stepCorr.runId,
+        stepId: stepCorr.stepId,
+        attempt: stepCorr.attempt,
         agentId: agent.id,
         paymentMethod: 'x402',
         endpoint: url,
       })
 
-      const response = await activeX402Fetch(url)
+      const response = await activeX402Fetch(url, { headers: correlationHeaders })
       const data = await parseResponseBody(response)
 
       if (response.ok) {
@@ -842,8 +853,17 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         activeInput = `Action: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
     }
 
+    const stepId = subtask.stepId || agent.id
+    const baseCorr = buildCorrelationEnvelope({
+      correlationId: context.correlationId,
+      runId: context.runId || context.correlationId,
+      stepId,
+      attempt: subtask.attempt || 1,
+    })
+
     broadcastFn?.({
       type: 'agent_call',
+      ...baseCorr,
       agent: agent.name,
       agentId: agent.id,
       input: activeInput.substring(0, 100) + (activeInput.length > 100 ? '...' : ''),
@@ -857,7 +877,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       timestamp: new Date().toISOString(),
     })
 
-    const agentResponse = await callAgentViaX402(agent, activeInput, broadcastFn, context)
+    const agentResponse = await callAgentViaX402(agent, activeInput, broadcastFn, {
+      ...context,
+      currentStepId: stepId,
+      attempt: baseCorr.attempt,
+    })
 
     if (agentResponse?.paymentAttempt) {
       paymentAttempts = upsertPaymentAttempt(paymentAttempts, agentResponse.paymentAttempt)
@@ -955,6 +979,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
     broadcastFn?.({
       type: 'agent_response',
+      ...baseCorr,
       agent: agent.name,
       agentId: agent.id,
       resultPreview:
@@ -988,6 +1013,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       })
       broadcastFn?.({
         type: 'payment',
+        ...baseCorr,
         from: 'Orchestrator',
         to: agent.name,
         // The settled amount and asset, never the quote standing in for them.
