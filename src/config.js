@@ -91,6 +91,7 @@ export const config = {
   },
   // Run history persistence
   runHistoryStorage: process.env.RUN_HISTORY_STORAGE || 'file',
+  shutdownDrainTimeoutMs: Math.max(100, toNumberOr(process.env.SHUTDOWN_DRAIN_TIMEOUT_MS, 10000)),
   runHistoryFile: process.env.RUN_HISTORY_FILE
     ? path.resolve(process.env.RUN_HISTORY_FILE)
     : path.join(repoRoot, 'data', 'run-history.json'),

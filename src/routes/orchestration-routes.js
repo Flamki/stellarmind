@@ -19,12 +19,21 @@ export function registerOrchestrationRoutes(app, deps = {}) {
     // See the reconcile endpoint below and docs/architecture.md (#131).
     paymentProbe,
     admissionQueue = new OrchestrationAdmissionQueue(config.orchestrationQueue),
+    isShuttingDown = () => false,
   } = deps
 
   const activeExecutions = new Map() // runId -> Promise<result>
   const inFlightIdempotentRequests = new Map() // key -> Promise<{ run, fingerprint }>
 
   async function handleSubmission(req, res, next) {
+    if (isShuttingDown()) {
+      const err = new Error('Server is shutting down and not accepting new runs')
+      err.status = 503
+      err.statusCode = 503
+      err.code = 'SERVER_SHUTTING_DOWN'
+      err.expose = true
+      return next(err)
+    }
     const isAsync = req.validated?.mode === 'async'
     const clientAbortController = new AbortController()
     const onClose = () => {
@@ -636,4 +645,8 @@ export function registerOrchestrationRoutes(app, deps = {}) {
       next(err)
     }
   })
+
+  return {
+    getActiveExecutions: () => activeExecutions,
+  }
 }

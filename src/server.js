@@ -7,6 +7,7 @@ import { validateAll, formatValidationErrors } from './pricing.validator.js'
 import { logger } from './logger.js'
 import { createRunHistoryStore } from './storage/run-history.js'
 import { createApp } from './app.js'
+import { createShutdownCoordinator, installSignalHandlers } from './shutdown.js'
 
 // x402 imports
 import { paymentMiddlewareFromConfig } from '@x402/express'
@@ -55,7 +56,7 @@ if (config.serverAddress) {
 }
 
 // ─── Create Application with Dependencies ───────────────────
-const { app, close, admissionQueue } = createApp({
+const { app, close, beginShutdown, getActiveExecutions, admissionQueue } = createApp({
   config,
   pricingConfig,
   runHistoryStore,
@@ -68,7 +69,7 @@ const isMainModule =
 
 if (isMainModule) {
   const PORT = config.port
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`
 ╔══════════════════════════════════════════════════╗
 ║         🧠 StellarMind — AI Agent Marketplace     ║
@@ -85,6 +86,15 @@ if (isMainModule) {
 ╚══════════════════════════════════════════════════╝
   `)
   })
+  const shutdownCoordinator = createShutdownCoordinator({
+    server,
+    beginDrain: beginShutdown,
+    getActiveExecutions,
+    runHistoryStore,
+    closeApp: close,
+    drainTimeoutMs: config.shutdownDrainTimeoutMs,
+  })
+  installSignalHandlers(shutdownCoordinator)
 }
 
 export { app, admissionQueue }
