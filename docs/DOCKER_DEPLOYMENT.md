@@ -528,6 +528,23 @@ mkdir -p ./data
 chmod 777 ./data  # Or use proper UID/GID
 ```
 
+### Verified Run History Backup & Restore
+
+Use `scripts/run-history-backup.mjs` to create integrity-checked snapshots (with schema version,
+SHA-256 digest, run count, and payment proof count) and restore them safely. Restoring onto an
+existing file requires `--overwrite` (preserving the prior file at `<target>.pre-restore.bak`).
+
+```bash
+# Local file backup & verification
+node scripts/run-history-backup.mjs backup --source ./data/run-history.json --backup ./backups/run-history.backup.json
+node scripts/run-history-backup.mjs verify --backup ./backups/run-history.backup.json
+node scripts/run-history-backup.mjs restore --backup ./backups/run-history.backup.json --target ./data/run-history.json --overwrite
+
+# Container volume backup (mounted /app/data volume)
+docker exec stellarmind node scripts/run-history-backup.mjs backup --source /app/data/run-history.json --backup /app/data/run-history.backup.json
+docker exec stellarmind node scripts/run-history-backup.mjs restore --backup /app/data/run-history.backup.json --target /app/data/run-history.json --overwrite
+```
+
 ## Validation Checklist
 
 After deployment, verify:
