@@ -81,6 +81,9 @@ jobs:
       - name: API validation tests
         run: npm run test:validation
 
+      - name: OpenAPI contract tests
+        run: npm run test:openapi
+
   smoke:
     name: Smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
