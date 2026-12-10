@@ -5,9 +5,11 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install dependencies
+# Install production dependencies (scripts/prepare-hooks.mjs skips Husky when .git
+# or devDependencies are omitted without disabling dependency lifecycle scripts).
 COPY package*.json ./
-RUN npm ci --only=production
+COPY scripts/prepare-hooks.mjs ./scripts/prepare-hooks.mjs
+RUN npm ci --omit=dev
 
 # Copy source
 COPY src/ ./src/
