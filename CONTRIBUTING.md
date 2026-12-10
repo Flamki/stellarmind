@@ -42,19 +42,41 @@ User → Orchestrator (Claude plans tasks)
 
 ### Adding a New Agent
 
-1. Add the agent definition in `src/agents/registry.js`
-2. Add the service function in `src/agents/services.js`
-3. Add the premium endpoint to `src/routes/premium-routes.js` (the sole owner of premium handlers)
-   and its price to `src/pricing.config.js`; `src/app.js` only registers the route module
-4. Map the agent ID to its endpoint in `src/agents/orchestrator.js`
+1. Add the endpoint pricing entry in [`src/pricing.config.js`](src/pricing.config.js) (the single
+   source of truth for premium endpoint prices and `payTo` validation)
+2. Add the agent definition in [`src/agents/registry.js`](src/agents/registry.js) so catalog
+   metadata and pricing stay consistent with quote and plan validation
+3. Add the service function and `MODEL_LABELS` entry in
+   [`src/agents/services.js`](src/agents/services.js)
+4. Register the handler in [`src/routes/premium-routes.js`](src/routes/premium-routes.js)
+   (`registerPremiumRoutes` is the sole owner of `/api/premium/*` handlers and reads normalized
+   `req.validated` input from `validatePremiumQuery` in
+   [`src/requestValidation.js`](src/requestValidation.js); [`src/app.js`](src/app.js) only mounts
+   the module)
+5. Map the agent ID to its endpoint in [`src/agents/orchestrator.js`](src/agents/orchestrator.js)
+
+Deterministic offline validation example after adding or updating an agent:
+
+```bash
+npm run test:premium            # Verifies premium route ownership, pricing, and normalized query validation
+npm run test:budget             # Verifies quote/catalog pricing and budget enforcement
+npm run test:validate-manifest  # Confirms all test files are registered in tests/test-manifest.json
+```
 
 ### Running Tests
 
-```bash
-npm run demo    # Runs 3 automated tasks with budget enforcement
-npm test        # Same as demo
-npm run eval    # Offline agent quality evaluation (see docs/evaluation.md)
-```
+| Command                                                     | Underlying Script                                                                                 | External Credentials Needed | Purpose                                                                           |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------- |
+| `npm test`                                                  | `node tests/run-tests.js offline`                                                                 | No                          | Runs all manifest-tracked offline regression suites                               |
+| `npm run test:validation`                                   | `node tests/run-tests.js validation`                                                              | No                          | Runs validation test suites                                                       |
+| `npm run test:all`                                          | `node tests/run-tests.js all`                                                                     | No                          | Runs both offline and validation suites                                           |
+| `npm run test:validate-manifest`                            | `node tests/validate-manifest.js`                                                                 | No                          | Verifies every test file is categorized in `tests/test-manifest.json`             |
+| `npm run test:premium`                                      | `node tests/premium-endpoints.integration.test.js && node tests/premium-routes-ownership.test.js` | No                          | Checks canonical premium route registration and integration behavior              |
+| `npm run eval`                                              | `node evals/run.js --check`                                                                       | No                          | Offline agent quality evaluation (see [`docs/evaluation.md`](docs/evaluation.md)) |
+| `npm run eval:live`                                         | `node evals/run.js --live`                                                                        | Yes (`ANTHROPIC_API_KEY`)   | Live model evaluation against Anthropic API                                       |
+| `npm run demo`                                              | `node src/demo.js`                                                                                | Optional                    | Runs automated demo tasks (uses offline fallback without API/Stellar keys)        |
+| `npm run smoke`                                             | `node tests/smoke.test.js`                                                                        | No                          | Runs smoke tests against local app endpoints                                      |
+| `npm run lint` / `npm run lint:md` / `npm run format:check` | `eslint` / `markdownlint-cli2` / `prettier`                                                       | No                          | Lints JS/Markdown and checks formatting                                           |
 
 ### Security Hygiene
 
