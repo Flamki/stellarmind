@@ -48,6 +48,7 @@ export function createApp(dependencies = {}) {
     broadcast,
     paymentMiddleware,
     admissionQueue = new OrchestrationAdmissionQueue(config.orchestrationQueue),
+    orchestrate: orchestrateOverride = null,
     premiumServices = {},
   } = dependencies
 
@@ -73,8 +74,17 @@ export function createApp(dependencies = {}) {
   // Use injected broadcast or local implementation
   const actualBroadcast = broadcast || broadcastEvent
 
-  // Track x402 middleware readiness for readiness checks
+  // Track x402 middleware readiness and graceful shutdown draining
   let x402MiddlewareReady = !!paymentMiddleware
+  let shuttingDown = false
+
+  function beginShutdown() {
+    shuttingDown = true
+  }
+
+  function isShuttingDown() {
+    return shuttingDown
+  }
 
   function buildReadinessPayload() {
     const anthropicConfigured = !!config.anthropicApiKey
@@ -82,8 +92,10 @@ export function createApp(dependencies = {}) {
 
     const components = {
       app: {
-        ready: true,
-        description: 'Core HTTP server initialized',
+        ready: !shuttingDown,
+        description: shuttingDown
+          ? 'Server is draining for graceful shutdown'
+          : 'Core HTTP server initialized',
       },
       anthropic: {
         configured: anthropicConfigured,
@@ -103,9 +115,9 @@ export function createApp(dependencies = {}) {
       },
     }
 
-    const ready = Object.values(components).every((component) => component.ready)
+    const ready = !shuttingDown && Object.values(components).every((component) => component.ready)
     return {
-      status: ready ? 'ready' : 'not_ready',
+      status: shuttingDown ? 'draining' : ready ? 'ready' : 'not_ready',
       ready,
       timestamp: new Date().toISOString(),
       components,
@@ -221,11 +233,12 @@ export function createApp(dependencies = {}) {
   })
 
   // Orchestrator Endpoint (sync + async modes)
-  registerOrchestrationRoutes(app, {
+  const { getActiveExecutions } = registerOrchestrationRoutes(app, {
     runHistoryStore,
-    orchestrate,
+    orchestrate: orchestrateOverride || orchestrate,
     broadcast: actualBroadcast,
     admissionQueue,
+    isShuttingDown,
   })
 
   // Agent Registry Endpoints
@@ -522,10 +535,15 @@ export function createApp(dependencies = {}) {
   // Centralized Error Handler
   app.use(errorHandler)
 
-  // Cleanup function to close SSE connections
+  // Cleanup function to notify and close SSE connections
   function close() {
     sseClients.forEach((res) => {
       try {
+        if (!res.writableEnded) {
+          res.write(
+            `data: ${JSON.stringify({ type: 'server_shutting_down', timestamp: new Date().toISOString() })}\n\n`
+          )
+        }
         res.end()
       } catch {
         // Ignore errors during cleanup
@@ -534,5 +552,5 @@ export function createApp(dependencies = {}) {
     sseClients.length = 0
   }
 
-  return { app, close, admissionQueue }
+  return { app, close, beginShutdown, isShuttingDown, getActiveExecutions, admissionQueue }
 }
