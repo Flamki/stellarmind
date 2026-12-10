@@ -143,10 +143,23 @@ function showResult(r) {
     )
     .join(' ')
 
+  const networkFees = (r.payments || []).map((p) => p?.settlement?.networkFee).filter(Boolean)
+  const networkFeeLabel =
+    networkFees.length === 0
+      ? null
+      : networkFees
+          .map((f) =>
+            f.status === 'charged' && f.xlm
+              ? `${f.xlm.replace(/0+$/, '').replace(/\.$/, '')} XLM`
+              : f.status
+          )
+          .join(', ')
+
   ch.innerHTML = `
     <div class="chip">Agents: <span class="v">${r.agentsUsed || 0}</span></div>
     <div class="chip">Quoted: <span class="v">${r.quotedTotal || r.totalSpent || '0'} USDC</span></div>
     <div class="chip">Settled: <span class="v">${formatAssetTotals(r.settledTotals)}</span></div>
+    ${networkFeeLabel ? `<div class="chip">Network fee: <span class="v">${networkFeeLabel}</span></div>` : ''}
     <div class="chip">TXs: <span class="v">${r.txCount || 0}</span></div>
     <div class="chip">Protocol: <span class="v">${r.paymentProtocol || 'stellar'}</span></div>
     <div class="chip">Time: <span class="v">${r.elapsed || '-'}</span></div>

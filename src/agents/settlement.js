@@ -23,6 +23,7 @@
  */
 
 import { AssetAmount } from './amount.js'
+import { normalizeNetworkFee } from '../stellar/fee-policy.js'
 
 /** Native XLM has no issuer. */
 export const XLM_ASSET = 'XLM'
@@ -116,6 +117,7 @@ export function buildSettlement(quote, options = {}) {
     policy: options.policy || null,
     quotedAmount: quote.amount,
     quotedAsset: quote.asset,
+    networkFee: normalizeNetworkFee(options.feeCharged ?? options.networkFee),
   }
 }
 
@@ -132,6 +134,7 @@ export function noSettlement(reason = 'unpaid') {
     txHash: null,
     explorerUrl: null,
     policy: null,
+    networkFee: normalizeNetworkFee(null, reason === 'pending' ? 'pending' : 'unknown'),
     reason,
   }
 }

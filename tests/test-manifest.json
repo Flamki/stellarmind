@@ -36,6 +36,7 @@
     "tests/security.integration.test.js",
     "tests/sse-heartbeat.test.js",
     "tests/docker-run-history.test.js",
+    "tests/network-fee-reporting.test.js",
     "tests/test-discovery.test.js"
   ],
   "validation": ["tests/api.validation.test.js"],

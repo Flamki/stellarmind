@@ -500,6 +500,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
       network: quote.network,
       amount: quote.amount,
       txHash,
+      feeCharged: paymentResult.feeCharged ?? paymentResult.networkFee,
       explorerUrl: paymentResult.explorerUrl || buildExplorerUrl(txHash),
       policy: XLM_FALLBACK_POLICY.id,
     })
