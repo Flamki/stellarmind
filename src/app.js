@@ -296,6 +296,10 @@ export function createApp(dependencies = {}) {
 
       const response = {
         wallets,
+        settlementAsset: {
+          code: config.networkProfile.usdc.code,
+          issuer: config.networkProfile.usdc.issuer,
+        },
         timestamp: new Date().toISOString(),
         correlationId: req.requestId,
       }
