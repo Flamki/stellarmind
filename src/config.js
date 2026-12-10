@@ -40,6 +40,12 @@ export const config = {
   stellarRpcUrl: networkProfile.rpcUrl,
   adminToken: process.env.ADMIN_TOKEN || '',
 
+  // Opt-in deterministic offline demo mode (stub balances + synthetic receipts)
+  offlineDemo:
+    process.env.OFFLINE_DEMO === 'true' ||
+    process.env.STELLARMIND_OFFLINE_DEMO === 'true' ||
+    process.argv.includes('--offline'),
+
   // Server wallet (receives payments)
   serverAddress: process.env.SERVER_STELLAR_ADDRESS || '',
   serverSecret: process.env.SERVER_STELLAR_SECRET || '',

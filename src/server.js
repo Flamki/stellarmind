@@ -6,6 +6,7 @@ import { pricingConfig } from './pricing.config.js'
 import { validateAll, formatValidationErrors } from './pricing.validator.js'
 import { logger } from './logger.js'
 import { createRunHistoryStore } from './storage/run-history.js'
+import { isOfflineDemoEnabled } from './offline-demo.js'
 import { createApp } from './app.js'
 
 // x402 imports
@@ -13,10 +14,14 @@ import { paymentMiddlewareFromConfig } from '@x402/express'
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import { ExactStellarScheme } from '@x402/stellar/exact/server'
 
+const offlineDemo = isOfflineDemoEnabled(config)
+
 // ─── Validate Pricing Configuration at Startup ──────────────
 const pricingValidation = validateAll(pricingConfig, {
   network: config.network,
-  payTo: config.serverAddress,
+  payTo:
+    config.serverAddress ||
+    (offlineDemo ? 'GOFFLINESERVERSTUB00000000000000000000000000000000000SERVER' : ''),
 })
 
 if (!pricingValidation.valid) {
@@ -33,7 +38,9 @@ const runHistoryStore = await createRunHistoryStore(config)
 
 // ─── Initialize x402 Payment Middleware ─────────────────────
 let paymentMiddleware = null
-if (config.serverAddress) {
+if (offlineDemo) {
+  logger.info('offline_demo_mode_active', { reason: 'skipping_x402_middleware_init' })
+} else if (config.serverAddress) {
   try {
     const facilitatorClient = new HTTPFacilitatorClient({ url: config.facilitatorUrl })
     const stellarScheme = new ExactStellarScheme()

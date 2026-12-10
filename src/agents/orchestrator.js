@@ -1,7 +1,12 @@
 import crypto from 'node:crypto'
 import { config } from '../config.js'
 import { AGENTS, getAgentById } from './registry.js'
-import { validatePlan } from './plan-validator.js'
+import { validatePlan, buildFallbackPlan } from './plan-validator.js'
+import {
+  buildOfflineStepResult,
+  createSyntheticReceipt,
+  isOfflineDemoEnabled,
+} from '../offline-demo.js'
 import {
   runResearch,
   runSummary,
@@ -163,6 +168,62 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   // The quote is the marketplace price for this call. It is reported
   // separately from the settlement, which may be in another asset (#130).
   const quote = buildQuote(agent, config.networkProfile)
+
+  if (context.offlineDemo) {
+    const stepKey = context.currentStepId || agent.id
+    const stepFixture = context.offlineFixtures?.[stepKey]
+    const stubStep = buildOfflineStepResult(agent, input, stepFixture)
+    const receipt = createSyntheticReceipt({
+      runId: context.runId || context.correlationId || 'offline-run',
+      stepId: stepKey,
+      agent,
+      quote,
+      networkProfile: config.networkProfile,
+    })
+    const attempt = confirmPaymentAttempt(
+      createPaymentAttempt({
+        runId: context.runId || context.correlationId || 'offline-run',
+        stepId: stepKey,
+        agentId: agent.id,
+        amount: quote.amount,
+        currency: quote.asset,
+      }),
+      {
+        txHash: receipt.txHash,
+        explorerUrl: null,
+        proof: { synthetic: true, source: receipt.paidVia },
+        settlement: receipt.settlement,
+      }
+    )
+    return {
+      result: stubStep.result,
+      error: stubStep.error || null,
+      partial: stubStep.partial,
+      paymentMethod: receipt.paymentMethod,
+      paymentSuccess: receipt.paymentSuccess,
+      paidVia: receipt.paidVia,
+      txHash: receipt.txHash,
+      explorerUrl: null,
+      synthetic: true,
+      offlineDemo: true,
+      receiptLabel: receipt.receiptLabel,
+      usage: unavailableUsage(agent.model || null, 'offline_demo_stub'),
+      responseMeta: stubStep.responseMeta,
+      provenance: stubStep.provenance,
+      paymentAttempt: attempt,
+      paymentReconciliationRequired: false,
+      quote: receipt.quote,
+      quotedAmount: receipt.quotedAmount,
+      quotedAsset: receipt.quotedAsset,
+      quotedIssuer: receipt.quotedIssuer,
+      quotedNetwork: receipt.quotedNetwork,
+      settlement: receipt.settlement,
+      settledAmount: receipt.settledAmount,
+      settledAsset: receipt.settledAsset,
+      settledIssuer: receipt.settledIssuer,
+      settledNetwork: receipt.settledNetwork,
+    }
+  }
   // Both payment paths can be stubbed through the orchestration context so the
   // x402-only, XLM-only, mixed, and unpaid scenarios are exercised without
   // network access (#130).
@@ -652,16 +713,35 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   let unpaidCount = 0
   let accumulatedContext = ''
 
-  const readiness = await currentWalletReadiness()
+  const offlineDemo =
+    context.offlineDemo !== undefined ? Boolean(context.offlineDemo) : isOfflineDemoEnabled(config)
+
+  const readiness = offlineDemo
+    ? {
+        ready: true,
+        status: 'offline-demo-ready',
+        asset: config.networkProfile.usdc.code,
+        issuer: config.networkProfile.usdc.issuer,
+        balance: '100.0000000',
+        checkedAt: new Date(0).toISOString(),
+        offlineDemo: true,
+        synthetic: true,
+      }
+    : await currentWalletReadiness()
 
   broadcastFn?.({
     type: 'orchestrator_start',
     task,
     budget,
-    x402Configured: !!x402Fetch,
-    x402InitError,
+    offlineDemo,
+    x402Configured: !offlineDemo && !!x402Fetch,
+    x402InitError: offlineDemo ? null : x402InitError,
     ...walletReadinessFields(readiness),
-    paymentFlow: x402Fetch ? 'x402-http402' : 'stellar-xlm-fallback',
+    paymentFlow: offlineDemo
+      ? 'offline-demo-stub'
+      : x402Fetch
+        ? 'x402-http402'
+        : 'stellar-xlm-fallback',
     timestamp: new Date().toISOString(),
   })
 
@@ -676,6 +756,9 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   }
   if (context.plan) {
     plan = context.plan
+    planningUsageEntry = recordUsageEntry('planning', null, null)
+  } else if (offlineDemo) {
+    plan = buildFallbackPlan(task, exactBudget.toNumber())
     planningUsageEntry = recordUsageEntry('planning', null, null)
   } else {
     try {
@@ -857,7 +940,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       timestamp: new Date().toISOString(),
     })
 
-    const agentResponse = await callAgentViaX402(agent, activeInput, broadcastFn, context)
+    const agentResponse = await callAgentViaX402(agent, activeInput, broadcastFn, {
+      ...context,
+      offlineDemo,
+      currentStepId: subtask.stepId,
+    })
 
     if (agentResponse?.paymentAttempt) {
       paymentAttempts = upsertPaymentAttempt(paymentAttempts, agentResponse.paymentAttempt)
@@ -937,7 +1024,10 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       paidVia: agentResponse.paidVia,
       paymentSuccess: agentResponse.paymentSuccess,
       txHash: agentResponse.txHash || null,
-      explorerUrl: agentResponse.explorerUrl || null,
+      explorerUrl: agentResponse.synthetic ? null : agentResponse.explorerUrl || null,
+      synthetic: Boolean(agentResponse.synthetic),
+      receiptLabel: agentResponse.receiptLabel || null,
+      partial: Boolean(agentResponse.partial),
       usage: stepUsageEntry,
       // Content-block normalization metadata (issue #150) - null for x402
       // remote calls, where no raw Anthropic response exists to normalize.
@@ -970,7 +1060,10 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       settledNetwork: agentResponse.settledNetwork ?? null,
       paidVia: agentResponse.paidVia,
       txHash: agentResponse.txHash || null,
-      explorerUrl: agentResponse.explorerUrl || null,
+      explorerUrl: agentResponse.synthetic ? null : agentResponse.explorerUrl || null,
+      synthetic: Boolean(agentResponse.synthetic),
+      receiptLabel: agentResponse.receiptLabel || null,
+      partial: Boolean(agentResponse.partial),
       // Output provenance - distinguishes live, demo, and remote responses
       provenance: agentResponse.provenance || null,
       // The step's payment attempt, persisted by the route as soon as it
@@ -1001,7 +1094,10 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         method: agentResponse.paidVia,
         settlementPolicy: agentResponse.settlement?.policy || null,
         txHash: agentResponse.txHash,
-        explorerUrl: agentResponse.explorerUrl,
+        explorerUrl: agentResponse.synthetic ? null : agentResponse.explorerUrl,
+        synthetic: Boolean(agentResponse.synthetic),
+        offlineDemo: Boolean(agentResponse.offlineDemo),
+        receiptLabel: agentResponse.receiptLabel || null,
         timestamp: new Date().toISOString(),
       })
     }
@@ -1040,6 +1136,8 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     agentsSkipped: countSkipped(results),
     elapsed: `${elapsed}ms`,
     budgetExhausted,
+    offlineDemo,
+    syntheticReceipts: offlineDemo,
     paymentProtocol,
     x402PaymentCount,
     xlmFallbackCount,
@@ -1070,6 +1168,8 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     settledPaymentCount: successfulPayments.length,
     settlementConversionPolicy: SETTLEMENT_CONVERSION_POLICY,
     budgetExhausted,
+    offlineDemo,
+    syntheticReceipts: offlineDemo,
     agentsUsed: countUsed(results),
     agentsSkipped: countSkipped(results),
     paymentProtocol,
@@ -1131,6 +1231,9 @@ export async function previewOrchestration(task, budget, broadcastFn, context = 
 
   if (context.plan) {
     plan = context.plan
+    planningUsageEntry = recordUsageEntry('planning', null, null)
+  } else if (offlineDemo) {
+    plan = buildFallbackPlan(task, exactBudget.toNumber())
     planningUsageEntry = recordUsageEntry('planning', null, null)
   } else {
     try {
