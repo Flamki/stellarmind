@@ -40,6 +40,10 @@ function toAuditEvent(event) {
   return {
     type: event.type || 'unknown',
     timestamp: event.timestamp || new Date().toISOString(),
+    correlationId: event.correlationId || null,
+    runId: event.runId || null,
+    stepId: event.stepId || null,
+    attempt: event.attempt ?? null,
     agentId: event.agentId || null,
     agent: event.agent || null,
     cost: event.cost || null,
