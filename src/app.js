@@ -22,6 +22,7 @@ import { logger } from './logger.js'
 import { adminAuth } from './middleware/auth.js'
 import { registerPremiumRoutes } from './routes/premium-routes.js'
 import { registerOrchestrationRoutes } from './routes/orchestration-routes.js'
+import { createMetricsRegistry } from './metrics.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -48,6 +49,8 @@ export function createApp(dependencies = {}) {
     broadcast,
     paymentMiddleware,
     admissionQueue = new OrchestrationAdmissionQueue(config.orchestrationQueue),
+    metrics = createMetricsRegistry(),
+    orchestrate: orchestrateOverride = null,
     premiumServices = {},
   } = dependencies
 
@@ -125,6 +128,16 @@ export function createApp(dependencies = {}) {
   app.get('/readyz', (req, res) => {
     const payload = buildReadinessPayload()
     res.status(payload.ready ? 200 : 503).json(payload)
+  })
+
+  // Operational metrics endpoints (#181)
+  app.get('/metrics', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+    res.send(metrics.renderPrometheus(admissionQueue.getState()))
+  })
+
+  app.get('/api/metrics', (_req, res) => {
+    res.json(metrics.getSnapshot(admissionQueue.getState()))
   })
 
   // SSE Events endpoint
@@ -223,9 +236,10 @@ export function createApp(dependencies = {}) {
   // Orchestrator Endpoint (sync + async modes)
   registerOrchestrationRoutes(app, {
     runHistoryStore,
-    orchestrate,
+    orchestrate: orchestrateOverride || orchestrate,
     broadcast: actualBroadcast,
     admissionQueue,
+    metrics,
   })
 
   // Agent Registry Endpoints

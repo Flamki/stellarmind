@@ -19,6 +19,7 @@ export function registerOrchestrationRoutes(app, deps = {}) {
     // See the reconcile endpoint below and docs/architecture.md (#131).
     paymentProbe,
     admissionQueue = new OrchestrationAdmissionQueue(config.orchestrationQueue),
+    metrics = null,
   } = deps
 
   const activeExecutions = new Map() // runId -> Promise<result>
@@ -94,38 +95,48 @@ export function registerOrchestrationRoutes(app, deps = {}) {
         }
       }
 
+      const runStartedAt = Date.now()
+      const baseMode = config.anthropicApiKey ? 'live' : 'demo'
+      metrics?.recordRunAccepted(baseMode)
+
       // 3. Create fresh run (startup step)
       let run
-      if (idempotencyKey) {
-        const creationPromise = (async () => {
-          const created = await runHistoryStore.createRun({
+      try {
+        if (idempotencyKey) {
+          const creationPromise = (async () => {
+            const created = await runHistoryStore.createRun({
+              task,
+              budget,
+              source,
+              idempotencyKey,
+              idempotencyFingerprint: fingerprint,
+            })
+            return { run: created, fingerprint }
+          })()
+          inFlightIdempotentRequests.set(idempotencyKey, creationPromise)
+          try {
+            const createdResult = await creationPromise
+            run = createdResult.run
+          } finally {
+            inFlightIdempotentRequests.delete(idempotencyKey)
+          }
+        } else {
+          run = await runHistoryStore.createRun({
             task,
             budget,
             source,
-            idempotencyKey,
-            idempotencyFingerprint: fingerprint,
           })
-          return { run: created, fingerprint }
-        })()
-        inFlightIdempotentRequests.set(idempotencyKey, creationPromise)
-        try {
-          const createdResult = await creationPromise
-          run = createdResult.run
-        } finally {
-          inFlightIdempotentRequests.delete(idempotencyKey)
         }
-      } else {
-        run = await runHistoryStore.createRun({
-          task,
-          budget,
-          source,
-        })
+      } catch (err) {
+        metrics?.recordPersistenceError('create')
+        throw err
       }
 
       const runBroadcast = (event) => {
         const eventWithRun = { ...event, runId: run.id }
         broadcast(eventWithRun)
         runHistoryStore.appendEvent(run.id, eventWithRun).catch((persistErr) => {
+          metrics?.recordPersistenceError('append_event')
           logger.warn('run_history_append_failed', { runId: run.id, error: persistErr.message })
         })
         // Payment attempts are persisted as soon as they are observed, so an
@@ -135,6 +146,7 @@ export function registerOrchestrationRoutes(app, deps = {}) {
           runHistoryStore
             .recordPaymentAttempt(run.id, eventWithRun.paymentAttempt)
             .catch((persistErr) => {
+              metrics?.recordPersistenceError('payment_attempt')
               logger.warn('payment_attempt_persist_failed', {
                 runId: run.id,
                 attemptId: eventWithRun.paymentAttempt.id,
@@ -146,6 +158,7 @@ export function registerOrchestrationRoutes(app, deps = {}) {
 
       // 4. Detached background execution promise with admission queue
       let queueSubmissionError = null
+      let queueWaitDurationMs = 0
       const executionPromise = (async () => {
         try {
           const result = await admissionQueue.run(
@@ -174,6 +187,7 @@ export function registerOrchestrationRoutes(app, deps = {}) {
                 })
               },
               onAdmitted: ({ waitDurationMs, activeCount, queued }) => {
+                queueWaitDurationMs = waitDurationMs
                 if (queued) {
                   runBroadcast({
                     type: 'orchestration_admitted',
@@ -188,11 +202,41 @@ export function registerOrchestrationRoutes(app, deps = {}) {
           )
 
           result.runId = run.id
-          await runHistoryStore.completeRun(run.id, result)
+          const hasIllustrativeStep = (result.results || []).some(
+            (r) => r?.provenance?.illustrative === true || r?.synthetic === true
+          )
+          const runMode = config.anthropicApiKey && !hasIllustrativeStep ? 'live' : 'demo'
+          metrics?.recordRunTerminal(runMode, 'completed')
+          metrics?.recordPhaseDuration('queue_wait', runMode, queueWaitDurationMs)
+          if (result.timings) {
+            metrics?.recordPhaseDuration('planning', runMode, result.timings.planningMs)
+            metrics?.recordPhaseDuration('execution', runMode, result.timings.executionMs)
+            metrics?.recordPhaseDuration('total', runMode, result.timings.totalMs)
+          } else {
+            metrics?.recordPhaseDuration('total', runMode, Date.now() - runStartedAt)
+          }
+          for (const attempt of result.paymentAttempts || []) {
+            const method = attempt?.settlement?.method || 'x402'
+            metrics?.recordPaymentOutcome(method, attempt?.outcome || 'unknown', runMode)
+          }
+
+          await runHistoryStore.completeRun(run.id, result).catch((storeErr) => {
+            metrics?.recordPersistenceError('complete')
+            throw storeErr
+          })
           return result
         } catch (err) {
+          const outcome =
+            err?.code === 'QUEUE_CAPACITY_EXCEEDED' || err?.code === 'QUEUE_TIMEOUT'
+              ? 'rejected'
+              : err?.code === 'REQUEST_ABORTED'
+                ? 'aborted'
+                : 'failed'
+          metrics?.recordRunTerminal(baseMode, outcome)
+          metrics?.recordPhaseDuration('total', baseMode, Date.now() - runStartedAt)
           logger.error('orchestration_execution_failed', { runId: run.id, error: err.message })
           await runHistoryStore.failRun(run.id, err).catch((storeErr) => {
+            metrics?.recordPersistenceError('fail')
             logger.error('run_history_fail_persist_failed', {
               runId: run.id,
               error: storeErr.message,

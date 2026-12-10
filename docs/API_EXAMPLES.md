@@ -138,6 +138,21 @@ curl -s http://localhost:3001/readyz | jq
 
 ## System Status
 
+### `GET /metrics`
+
+Exposes Prometheus text metrics (`text/plain; version=0.0.4`) with bounded-cardinality labels
+(`mode`, `outcome`, `phase`, `method`, `operation`). Prompts, run IDs, wallet addresses, and tx
+hashes are never included as labels. JSON snapshots are available at `GET /api/metrics`.
+
+Example scrape failure-rate alert query:
+
+```promql
+sum(rate(stellarmind_runs_terminal_total{outcome="failed"}[5m]))
+  / clamp_min(sum(rate(stellarmind_runs_terminal_total[5m])), 1) > 0.1
+```
+
+---
+
 ### `GET /api/status`
 
 Full system overview including network, wallet state, agent count, pricing, and x402 configuration.

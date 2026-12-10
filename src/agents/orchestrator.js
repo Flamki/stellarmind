@@ -671,6 +671,7 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
 
   let plan
   let planningUsageEntry = null
+  const planStartedAt = Date.now()
   if (context.initialDelayMs) {
     await new Promise((resolve) => setTimeout(resolve, context.initialDelayMs))
   }
@@ -800,6 +801,8 @@ Respond ONLY with valid JSON (no markdown, no code fences):
   }
 
   usageEntries.push(planningUsageEntry)
+  const planningMs = Date.now() - planStartedAt
+  const executionStartedAt = Date.now()
 
   broadcastFn?.({
     type: 'orchestrator_plan',
@@ -1008,6 +1011,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
   }
 
   const elapsed = Date.now() - startTime
+  const executionMs = Date.now() - executionStartedAt
   const budgetExhausted = isBudgetExhausted(totalSpent, exactBudget)
   const paymentProtocol = paymentProtocolSummary(x402PaymentCount, xlmFallbackCount)
   const successfulPayments = payments.filter((p) => p.paymentSuccess)
@@ -1082,6 +1086,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     payments: successfulPayments,
     txCount: successfulTxs.length,
     elapsed: `${elapsed}ms`,
+    timings: {
+      planningMs,
+      executionMs,
+      totalMs: elapsed,
+    },
     // Provider token usage - kept as its own namespace, never merged into
     // or masquerading as the settled marketplace charges above.
     usage: {
