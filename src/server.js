@@ -561,7 +561,7 @@ const isMainModule =
 
 if (isMainModule) {
   const PORT = config.port
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`
 ╔══════════════════════════════════════════════════╗
 ║         🧠 StellarMind — AI Agent Marketplace     ║
@@ -578,6 +578,27 @@ if (isMainModule) {
 ╚══════════════════════════════════════════════════╝
   `)
   })
+
+  // Graceful shutdown (issue #135): stop accepting connections, then drain
+  // the run-history write queue so every accepted event and terminal summary
+  // reaches disk before the process exits.
+  let shuttingDown = false
+  const shutdown = async (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`  ${signal} received, flushing run history before exit...`)
+    server.close()
+    let exitCode = 0
+    try {
+      await runHistoryStore.flush()
+    } catch (err) {
+      exitCode = 1
+      console.error(`  run history: final flush failed (${err.code || err.message})`)
+    }
+    process.exit(exitCode)
+  }
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
+  process.once('SIGINT', () => shutdown('SIGINT'))
 }
 
-export { app, admissionQueue }
+export { app, admissionQueue, runHistoryStore }

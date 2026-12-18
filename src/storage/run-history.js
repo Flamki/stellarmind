@@ -368,6 +368,9 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
     super(maxRuns)
     this.filePath = filePath
     this._writeQueue = Promise.resolve()
+    this._writeSeq = 0
+    this._pendingWrites = 0
+    this._lastWriteError = null
   }
 
   async init() {
@@ -530,7 +533,24 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
     }
   }
 
-  async persist() {
+  /**
+   * Serializes the current in-memory state to disk (issue #135).
+   *
+   * Every call is chained onto a per-store write queue, so at most one write
+   * is in flight at a time and writes land in the order they were requested.
+   * Each write snapshots the full state when it runs, so a later write always
+   * contains every event accepted before it.
+   *
+   * Replacement is atomic: the payload goes to a temp file unique to this
+   * write, is fsynced, and is then renamed over the history file. Concurrent
+   * persists never share a temp path.
+   *
+   * The returned promise rejects if *this* write fails, so the caller sees
+   * the error. A failed write never stalls the queue: the next write still
+   * runs and, because it snapshots full state, re-persists whatever the
+   * failed one missed.
+   */
+  persist() {
     const writeOp = async () => {
       const payload = JSON.stringify(
         {
@@ -541,24 +561,63 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
         null,
         2
       )
-      const tempPath = `${this.filePath}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
+      const tempPath = `${this.filePath}.${process.pid}.${++this._writeSeq}.${crypto
+        .randomBytes(4)
+        .toString('hex')}.tmp`
       try {
-        await fs.writeFile(tempPath, payload, 'utf8')
+        const handle = await fs.open(tempPath, 'w')
+        try {
+          await handle.writeFile(payload, 'utf8')
+          await handle.sync()
+        } finally {
+          await handle.close()
+        }
         await fs.rename(tempPath, this.filePath)
       } catch (err) {
-        try {
-          await fs.unlink(tempPath).catch(() => {})
-        } catch {}
+        await fs.unlink(tempPath).catch(() => {})
         throw err
       }
     }
 
-    this._writeQueue = this._writeQueue.catch(() => {}).then(writeOp)
-    return this._writeQueue
+    // Chain onto the previous write regardless of how it settled: its caller
+    // already received that error, and later writes must not stall on it.
+    const write = this._writeQueue.then(writeOp, writeOp)
+    this._writeQueue = write
+    this._pendingWrites++
+    write.then(
+      () => {
+        this._pendingWrites--
+        this._lastWriteError = null
+      },
+      (err) => {
+        this._pendingWrites--
+        this._lastWriteError = err
+      }
+    )
+    return write
   }
 
+  /**
+   * Waits until every write requested so far has settled. Resolves when the
+   * latest requested state is on disk; rejects with the error of the most
+   * recent write if it failed (earlier failures are superseded by later
+   * successful writes, since each write contains the full state).
+   *
+   * Call before sending a final response for a run and during shutdown.
+   */
   async flush() {
-    return this._writeQueue
+    // Loop in case new writes are queued while we wait.
+    let tail
+    do {
+      tail = this._writeQueue
+      await tail.catch(() => {})
+    } while (tail !== this._writeQueue)
+    if (this._lastWriteError) throw this._lastWriteError
+  }
+
+  /** Number of queued or in-flight writes (diagnostics/tests). */
+  get pendingWrites() {
+    return this._pendingWrites
   }
 
   async createRun(payload) {
