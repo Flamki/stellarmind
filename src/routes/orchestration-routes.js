@@ -24,6 +24,39 @@ export function registerOrchestrationRoutes(app, deps = {}) {
   const activeExecutions = new Map() // runId -> Promise<result>
   const inFlightIdempotentRequests = new Map() // key -> Promise<{ run, fingerprint }>
 
+  // Persistence writes started by a run's event broadcasts but not yet
+  // settled (issue #135). Events are broadcast synchronously, so their
+  // writes are tracked here and drained before the terminal state is
+  // recorded and before the final response is sent.
+  const pendingRunWrites = new Map() // runId -> Set<Promise>
+
+  function trackRunWrite(runId, promise, onError) {
+    let writes = pendingRunWrites.get(runId)
+    if (!writes) {
+      writes = new Set()
+      pendingRunWrites.set(runId, writes)
+    }
+    const tracked = promise.catch(onError).finally(() => writes.delete(tracked))
+    writes.add(tracked)
+    return tracked
+  }
+
+  /** Waits for every write accepted so far for this run to settle. */
+  async function drainRunWrites(runId) {
+    const writes = pendingRunWrites.get(runId)
+    while (writes && writes.size > 0) {
+      await Promise.all(Array.from(writes))
+    }
+    pendingRunWrites.delete(runId)
+  }
+
+  /** Records the terminal state only after all earlier events were persisted. */
+  async function finalizeRun(runId, finalize) {
+    await drainRunWrites(runId)
+    await finalize()
+    await runHistoryStore.flush?.()
+  }
+
   async function handleSubmission(req, res, next) {
     const isAsync = req.validated?.mode === 'async'
     const clientAbortController = new AbortController()
@@ -125,22 +158,24 @@ export function registerOrchestrationRoutes(app, deps = {}) {
       const runBroadcast = (event) => {
         const eventWithRun = { ...event, runId: run.id }
         broadcast(eventWithRun)
-        runHistoryStore.appendEvent(run.id, eventWithRun).catch((persistErr) => {
+        trackRunWrite(run.id, runHistoryStore.appendEvent(run.id, eventWithRun), (persistErr) => {
           logger.warn('run_history_append_failed', { runId: run.id, error: persistErr.message })
         })
         // Payment attempts are persisted as soon as they are observed, so an
         // attempt whose outcome is still unknown survives a crash mid-run
         // and can be reconciled instead of being settled twice (#131).
         if (eventWithRun.paymentAttempt) {
-          runHistoryStore
-            .recordPaymentAttempt(run.id, eventWithRun.paymentAttempt)
-            .catch((persistErr) => {
+          trackRunWrite(
+            run.id,
+            runHistoryStore.recordPaymentAttempt(run.id, eventWithRun.paymentAttempt),
+            (persistErr) => {
               logger.warn('payment_attempt_persist_failed', {
                 runId: run.id,
                 attemptId: eventWithRun.paymentAttempt.id,
                 error: persistErr.message,
               })
-            })
+            }
+          )
         }
       }
 
@@ -188,18 +223,21 @@ export function registerOrchestrationRoutes(app, deps = {}) {
           )
 
           result.runId = run.id
-          await runHistoryStore.completeRun(run.id, result)
+          await finalizeRun(run.id, () => runHistoryStore.completeRun(run.id, result))
           return result
         } catch (err) {
           logger.error('orchestration_execution_failed', { runId: run.id, error: err.message })
-          await runHistoryStore.failRun(run.id, err).catch((storeErr) => {
-            logger.error('run_history_fail_persist_failed', {
-              runId: run.id,
-              error: storeErr.message,
-            })
-          })
+          await finalizeRun(run.id, () => runHistoryStore.failRun(run.id, err)).catch(
+            (storeErr) => {
+              logger.error('run_history_fail_persist_failed', {
+                runId: run.id,
+                error: storeErr.message,
+              })
+            }
+          )
           throw err
         } finally {
+          pendingRunWrites.delete(run.id)
           activeExecutions.delete(run.id)
           if (!isAsync) {
             res.off?.('close', onClose)
@@ -384,7 +422,7 @@ export function registerOrchestrationRoutes(app, deps = {}) {
       const runBroadcast = (event) => {
         const eventWithRun = { ...event, runId: run.id }
         broadcast(eventWithRun)
-        runHistoryStore.appendEvent(run.id, eventWithRun).catch((persistErr) => {
+        trackRunWrite(run.id, runHistoryStore.appendEvent(run.id, eventWithRun), (persistErr) => {
           logger.warn('run_history_append_failed', { runId: run.id, error: persistErr.message })
         })
       }
@@ -427,18 +465,21 @@ export function registerOrchestrationRoutes(app, deps = {}) {
           )
 
           result.runId = run.id
-          await runHistoryStore.completeRun(run.id, result)
+          await finalizeRun(run.id, () => runHistoryStore.completeRun(run.id, result))
           return result
         } catch (err) {
           logger.error('orchestration_execution_failed', { runId: run.id, error: err.message })
-          await runHistoryStore.failRun(run.id, err).catch((storeErr) => {
-            logger.error('run_history_fail_persist_failed', {
-              runId: run.id,
-              error: storeErr.message,
-            })
-          })
+          await finalizeRun(run.id, () => runHistoryStore.failRun(run.id, err)).catch(
+            (storeErr) => {
+              logger.error('run_history_fail_persist_failed', {
+                runId: run.id,
+                error: storeErr.message,
+              })
+            }
+          )
           throw err
         } finally {
+          pendingRunWrites.delete(run.id)
           activeExecutions.delete(run.id)
           if (!isAsync) {
             res.off?.('close', onClose)
