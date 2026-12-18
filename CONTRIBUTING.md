@@ -44,7 +44,8 @@ User → Orchestrator (Claude plans tasks)
 
 1. Add the agent definition in `src/agents/registry.js`
 2. Add the service function in `src/agents/services.js`
-3. Add the premium endpoint in `src/server.js` (both middleware config and route handler)
+3. Add the premium endpoint to `src/routes/premium-routes.js` (the sole owner of premium handlers)
+   and its price to `src/pricing.config.js`; `src/app.js` only registers the route module
 4. Map the agent ID to its endpoint in `src/agents/orchestrator.js`
 
 ### Running Tests
@@ -52,6 +53,7 @@ User → Orchestrator (Claude plans tasks)
 ```bash
 npm run demo    # Runs 3 automated tasks with budget enforcement
 npm test        # Same as demo
+npm run eval    # Offline agent quality evaluation (see docs/evaluation.md)
 ```
 
 ### Security Hygiene
@@ -148,6 +150,37 @@ npm install
 volta install node@20.19.0
 npm install
 ```
+
+### Windows Development
+
+StellarMind supports Windows development. The CI pipeline runs tests on both Linux and Windows to
+ensure cross-platform compatibility.
+
+**Key considerations for Windows contributors:**
+
+- **Line endings**: Git will handle CRLF ↔ LF conversion automatically via `.gitattributes`
+- **Path handling**: All file paths use `path.join()` and work on both platforms
+- **Child processes**: Tests properly clean up spawned processes on Windows
+- **Temporary directories**: Tests use `os.tmpdir()` which works across platforms
+
+**Running tests on Windows:**
+
+```powershell
+# All tests (includes Windows compatibility checks)
+npm test
+
+# Smoke test with startup/shutdown
+npm run smoke
+
+# Individual test suites
+npm run test:validation
+```
+
+**Troubleshooting on Windows:**
+
+- If tests timeout, check Windows Defender isn't blocking Node.js network access
+- For path-with-spaces issues, the tests explicitly validate this scenario
+- PowerShell and Command Prompt both work; use whichever you prefer
 
 ### 1. Claim an issue
 
