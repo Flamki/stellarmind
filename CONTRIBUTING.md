@@ -42,11 +42,16 @@ User → Orchestrator (Claude plans tasks)
 
 ### Adding a New Agent
 
-1. Add the agent definition in `src/agents/registry.js`
+1. Add the agent definition in `src/agents/registry.js` (metadata only, no price)
 2. Add the service function in `src/agents/services.js`
 3. Add the premium endpoint to `src/routes/premium-routes.js` (the sole owner of premium handlers)
    and its price to `src/pricing.config.js`; `src/app.js` only registers the route module
 4. Map the agent ID to its endpoint in `src/agents/orchestrator.js`
+
+Prices are written once, in `src/pricing.config.js`. The registry, cost estimates, fallback planning
+and the x402 paywall all read them through the agent price lookup (`src/pricing.lookup.js`). Every
+agent needs exactly one priced endpoint entry: the process refuses to start if an agent has no
+price, is priced by more than one entry, or if an entry names an agent that is not registered.
 
 ### Running Tests
 

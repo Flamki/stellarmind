@@ -11,6 +11,7 @@
  * via agentCost(), never from the plan itself.
  */
 import { getAgentById } from './registry.js'
+import { selectFallbackSubtasks } from './fallback-plan.js'
 
 export const MAX_SUBTASKS = 6
 export const MAX_INPUT_LENGTH = 4000
@@ -85,31 +86,7 @@ export function validatePlan(rawPlan) {
  * @returns {{ plan: string, subtasks: Array }}
  */
 export function buildFallbackPlan(task, budget) {
-  const subtasks = []
-  let remaining = budget
-
-  if (remaining >= 0.01) {
-    subtasks.push({ agentId: 'research-bot', input: task })
-    remaining -= 0.01
-  }
-  if (remaining >= 0.01) {
-    subtasks.push({
-      agentId: 'summary-bot',
-      input: `Summarize findings about: ${task}`,
-    })
-    remaining -= 0.01
-  }
-  if (remaining >= 0.05) {
-    subtasks.push({ agentId: 'analyst-bot', input: task })
-    remaining -= 0.05
-  }
-  if (remaining >= 0.03) {
-    subtasks.push({
-      agentId: 'code-bot',
-      input: `Write an implementation related to: ${task}`,
-    })
-    remaining -= 0.03
-  }
+  const subtasks = selectFallbackSubtasks(task, budget)
 
   const built = {
     plan: `Multi-agent workflow: ${subtasks.map((s) => s.agentId).join(' → ')} (${subtasks.length} agents, ${budget} USDC budget)`,

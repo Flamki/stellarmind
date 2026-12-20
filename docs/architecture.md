@@ -65,7 +65,9 @@ as a real, verifiable transaction on the Stellar testnet.
 | Config            | [`src/config.js`](../src/config.js)                                     | Env-driven config (network, wallets, Anthropic, rate limits)     |
 | Pricing config    | [`src/pricing.config.js`](../src/pricing.config.js)                     | Single source of truth for premium prices; generates x402 config |
 | Pricing validator | [`src/pricing.validator.js`](../src/pricing.validator.js)               | Fails startup fast on invalid pricing                            |
+| Price lookup      | [`src/pricing.lookup.js`](../src/pricing.lookup.js)                     | Agent ID → configured price; fails startup on a bad mapping      |
 | Agent registry    | [`src/agents/registry.js`](../src/agents/registry.js)                   | Catalog of the 4 priced agents + discovery helpers               |
+| Fallback plan     | [`src/agents/fallback-plan.js`](../src/agents/fallback-plan.js)         | Budget-aware fallback step selection at registry prices          |
 | Agent services    | [`src/agents/services.js`](../src/agents/services.js)                   | Claude calls with timeout/retry, model fallback, demo fallbacks  |
 | Orchestrator      | [`src/agents/orchestrator.js`](../src/agents/orchestrator.js)           | Task planning, budget enforcement, paid agent calls              |
 | Settlement header | [`src/agents/settlement-header.js`](../src/agents/settlement-header.js) | Decodes the x402 settlement header → transaction hash            |
@@ -155,6 +157,15 @@ Notes:
 - Prices live only in [`pricing.config.js`](../src/pricing.config.js). It is validated at startup
   and generates both the x402 middleware config and the `/api/status` output, so pricing never
   drifts between layers.
+- The agent registry holds no prices of its own. [`pricing.lookup.js`](../src/pricing.lookup.js)
+  maps each agent ID to its configured price, and the registry (`/api/agents`, `estimateCost`), the
+  budget guardrail and the fallback plan all read that value. Changing one price in
+  `pricing.config.js` therefore changes the paywall quote, the catalog price, cost estimates and
+  which fallback steps fit a budget. Building the registry fails, and so does startup, when an agent
+  has no price, is priced by more than one endpoint entry, or a priced agent is not registered.
+- The fallback plan ([`fallback-plan.js`](../src/agents/fallback-plan.js)) adds agents in a fixed
+  order while they fit, comparing exact asset amounts: a step whose price equals the remaining
+  budget is selected, one base unit less and it is not.
 - The orchestrator's x402 client requires `ORCHESTRATOR_STELLAR_SECRET` plus a funded USDC trustline
   for the configured asset (code and issuer from the network profile). Readiness is cached for a
   bounded time, refreshed on demand, and surfaced via `x402WalletReady` / `x402WalletHint` /
@@ -284,7 +295,8 @@ JSON response  +  orchestrator_complete (SSE)
 ### Agent Catalog
 
 The orchestrator hires from a fixed catalog defined in [`registry.js`](../src/agents/registry.js);
-prices are enforced by [`pricing.config.js`](../src/pricing.config.js).
+prices are set in [`pricing.config.js`](../src/pricing.config.js) and read by the registry through
+[`pricing.lookup.js`](../src/pricing.lookup.js). The table shows the current configured values.
 
 | Agent       | ID             | Price (USDC) | Model                          |
 | ----------- | -------------- | ------------ | ------------------------------ |

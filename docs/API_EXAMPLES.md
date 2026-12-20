@@ -249,7 +249,8 @@ data: {"type":"agent_response","agent":"🔬 Research Agent","agentId":"research
 
 ### `GET /api/agents`
 
-List all registered agents with their capabilities, pricing, and status.
+List all registered agents with their capabilities, pricing, and status. Each `price` is the value
+configured for that agent in `src/pricing.config.js`, without the `$` prefix.
 
 **Request:**
 

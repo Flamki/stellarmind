@@ -6,6 +6,8 @@
  * - x402 payment middleware configuration
  * - Status endpoint output
  * - Broadcast events
+ * - Agent registry prices, cost estimates and fallback planning
+ *   (through the agent price lookup in pricing.lookup.js)
  * - Integration tests
  *
  * Price format: "$X.XX" (USD equivalent in USDC)
@@ -103,13 +105,37 @@ export const pricingConfig = {
   },
 }
 
-// Build lookup maps for fast access
-Object.entries(pricingConfig.endpoints).forEach(([endpoint, info]) => {
-  pricingConfig.byEndpoint[endpoint] = info
-  pricingConfig.byAgent[info.agent] = { endpoint, ...info }
-  const priceKey = info.price
-  if (!pricingConfig.byPrice[priceKey]) {
-    pricingConfig.byPrice[priceKey] = []
-  }
-  pricingConfig.byPrice[priceKey].push({ endpoint, agent: info.agent })
-})
+/**
+ * Rebuild the byEndpoint / byAgent / byPrice lookup maps from `config.endpoints`.
+ * @param {Object} config - Pricing configuration object
+ */
+function buildLookupMaps(config) {
+  config.byEndpoint = {}
+  config.byAgent = {}
+  config.byPrice = {}
+  Object.entries(config.endpoints).forEach(([endpoint, info]) => {
+    config.byEndpoint[endpoint] = info
+    config.byAgent[info.agent] = { endpoint, ...info }
+    const priceKey = info.price
+    if (!config.byPrice[priceKey]) {
+      config.byPrice[priceKey] = []
+    }
+    config.byPrice[priceKey].push({ endpoint, agent: info.agent })
+  })
+}
+
+buildLookupMaps(pricingConfig)
+
+/**
+ * Build a pricing configuration with the same helpers as `pricingConfig` but a
+ * different endpoint table. Used to check that a price change reaches every
+ * consumer (registry, estimates, fallback planning, x402 quotes) without
+ * editing the production table.
+ * @param {Object} endpoints - Endpoint table in the same shape as `pricingConfig.endpoints`
+ * @returns {Object} Pricing configuration
+ */
+export function createPricingConfig(endpoints) {
+  const config = { ...pricingConfig, endpoints }
+  buildLookupMaps(config)
+  return config
+}
