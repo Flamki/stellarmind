@@ -514,6 +514,65 @@ components:
           type: string
           enum: [async]
 
+    RunOutcome:
+      type: string
+      nullable: true
+      enum: [completed, partial, failed, null]
+      description: >
+        Whether the steps succeeded, derived from their `executionStatus`. `completed`: all did;
+        `partial`: some did; `failed`: none did. Separate from `status`, the run lifecycle. Null
+        while running, after an interruption, or for legacy runs without stored steps.
+
+    StepCounts:
+      type: object
+      nullable: true
+      description: Steps per execution status; null when not recorded
+      properties:
+        total:
+          type: integer
+        success:
+          type: integer
+        failed:
+          type: integer
+        skipped:
+          type: integer
+
+    StepResult:
+      type: object
+      description: >
+        Outcome of one planned step. Execution and payment are independent: a failed step can be
+        settled and a successful step can be unpaid.
+      properties:
+        agentId:
+          type: string
+        stepId:
+          type: string
+        executionStatus:
+          type: string
+          enum: [success, failed, skipped]
+        paymentStatus:
+          type: string
+          enum: [settled, pending, failed, unpaid, not_attempted]
+        output:
+          nullable: true
+          description: Agent output; null when the step failed
+        error:
+          type: object
+          nullable: true
+          description: Set only when `executionStatus` is `failed`
+          properties:
+            code:
+              type: string
+              example: AGENT_EXECUTION_FAILED
+            message:
+              type: string
+        skipped:
+          type: boolean
+          description: Present and true on skipped steps
+        reason:
+          type: string
+          description: Why a step was skipped
+
     RunSummary:
       type: object
       description: >
@@ -536,6 +595,10 @@ components:
         status:
           type: string
           enum: [running, completed, failed, interrupted]
+        outcome:
+          $ref: '#/components/schemas/RunOutcome'
+        stepCounts:
+          $ref: '#/components/schemas/StepCounts'
         createdAt:
           type: string
           format: date-time
@@ -686,6 +749,8 @@ components:
         status:
           type: string
           enum: [running, completed, failed, interrupted]
+        outcome:
+          $ref: '#/components/schemas/RunOutcome'
         task:
           type: string
         budget:
@@ -706,7 +771,7 @@ components:
         output:
           type: array
           items:
-            type: object
+            $ref: '#/components/schemas/StepResult'
           nullable: true
           description:
             Persisted orchestration results. Null while running, after failures, or for legacy

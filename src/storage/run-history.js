@@ -8,6 +8,7 @@ import {
   summarizePaymentAttempts,
   upsertPaymentAttempt,
 } from '../agents/payment-attempts.js'
+import { countSteps, deriveRunOutcome } from '../agents/outcomes.js'
 import { selectRunPage, toRunSummary } from './run-query.js'
 
 // Schema versioning constants
@@ -56,10 +57,27 @@ function toAuditEvent(event) {
     txHash: event.txHash || null,
     explorerUrl: event.explorerUrl || null,
     status: event.status || null,
+    // Step and run outcomes (#134), separate from the payment fields above.
+    executionStatus: event.executionStatus || null,
+    paymentStatus: event.paymentStatus || null,
+    outcome: event.outcome || null,
+    error: event.error || null,
     totalSpent: event.totalSpent || null,
     quotedTotal: event.quotedTotal || null,
     reason: event.reason || null,
   }
+}
+
+/**
+ * Outcome of a stored run (#134). `status` is the lifecycle (did orchestration
+ * finish?); `outcome` says whether its steps succeeded. Runs saved before the
+ * field existed are derived from their steps, or `null` when none were stored.
+ */
+function resolveRunOutcome(run, results) {
+  if (run.outcome) return run.outcome
+  if (run.status === 'failed') return 'failed'
+  if (run.status === 'completed' && results.length > 0) return deriveRunOutcome(results)
+  return null
 }
 
 function hasPersistedRunOutput(run) {
@@ -102,6 +120,8 @@ function normalizeRunRecord(run) {
     txProofs: Array.isArray(run.txProofs) ? run.txProofs : [],
     events: Array.isArray(run.events) ? run.events : [],
   }
+
+  normalized.outcome = resolveRunOutcome(run, normalized.results)
 
   normalized.outputAvailable = Boolean(
     run.outputAvailable ?? (run.status === 'completed' && hasPersistedRunOutput(normalized))
@@ -160,6 +180,7 @@ export class InMemoryRunHistoryStore {
       budget,
       source: source || 'api',
       status: 'running',
+      outcome: null,
       createdAt: now,
       updatedAt: now,
       completedAt: null,
@@ -306,10 +327,17 @@ export class InMemoryRunHistoryStore {
         ? result.results
         : null
 
+    const steps = Array.isArray(result.results) ? result.results : completedOutput || []
+
+    // `completed` is the lifecycle state: orchestration finished. `outcome`
+    // records whether its steps succeeded (#134).
     run.status = 'completed'
+    run.outcome = result.outcome || (steps.length > 0 ? deriveRunOutcome(steps) : null)
     run.completedAt = new Date().toISOString()
     run.updatedAt = run.completedAt
     run.summary = {
+      outcome: run.outcome,
+      stepCounts: result.stepCounts || countSteps(steps),
       // `totalSpent` stays the quoted/reserved amount the budget guardrail
       // tracked. The per-asset settled totals below are the money that moved.
       totalSpent: result.totalSpent,
@@ -330,7 +358,7 @@ export class InMemoryRunHistoryStore {
       elapsed: result.elapsed,
     }
     run.plan = result.plan || null
-    run.results = Array.isArray(result.results) ? result.results : completedOutput || []
+    run.results = steps
     run.output = completedOutput || run.results || null
     run.result = result
     run.outputAvailable = true
@@ -359,9 +387,11 @@ export class InMemoryRunHistoryStore {
     const run = this.runs.find((entry) => entry.id === runId)
     if (!run) return
     run.status = 'failed'
+    run.outcome = 'failed'
     run.completedAt = new Date().toISOString()
     run.updatedAt = run.completedAt
     run.summary = {
+      outcome: run.outcome,
       error: err?.message || 'unknown error',
     }
     run.error = {

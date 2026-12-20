@@ -55,6 +55,7 @@ files:
 - `registry.js` — Agent definitions and metadata
 - `services.js` — Service functions for each agent
 - `budget.js` — Budget tracking and enforcement
+- `outcomes.js` — Step execution/payment statuses and the derived run outcome
 - `amount.js` — Exact asset amount calculations (zero drift)
 
 #### `src/routes/`

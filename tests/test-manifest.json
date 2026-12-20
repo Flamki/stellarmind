@@ -22,6 +22,7 @@
     "tests/plan-preview.test.js",
     "tests/run-history-pagination.test.js",
     "tests/settlement-reporting.test.js",
+    "tests/step-outcomes.test.js",
     "tests/submission-coordinator.test.js",
     "tests/transaction-operations.test.js",
     "tests/wallet-availability.test.js",

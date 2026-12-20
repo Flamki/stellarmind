@@ -54,6 +54,14 @@ import {
   XLM_FALLBACK_POLICY,
 } from './settlement.js'
 import { normalizeContent } from './response-normalization.js'
+import {
+  DEFAULT_FAILED_OUTPUT_POLICY,
+  countSteps,
+  derivePaymentStatus,
+  deriveRunOutcome,
+  nextStepContext,
+  stepError,
+} from './outcomes.js'
 
 // const anthropic = ... (imported from services.js)
 
@@ -254,8 +262,24 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
           })
         }
 
+        // A 2xx that carries an error and no result is a failed execution. Any
+        // settlement above already happened, so it is still reported (#134).
+        const remoteError =
+          data?.error && !data.result
+            ? stepError(
+                data.code || 'REMOTE_AGENT_ERROR',
+                typeof data.error === 'string' ? data.error : data.error.message || data.message
+              )
+            : null
+
         return {
-          result: data.result || JSON.stringify(data),
+          result: remoteError ? null : data.result || JSON.stringify(data),
+          executionStatus: remoteError ? 'failed' : 'success',
+          error: remoteError,
+          paymentStatus: derivePaymentStatus({
+            paymentSuccess: !settlementFailed,
+            paymentAttempt,
+          }),
           paymentMethod: 'x402',
           paymentSuccess: !settlementFailed,
           paidVia: !settlementFailed ? 'x402' : 'none',
@@ -409,6 +433,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
     await new Promise((resolve) => setTimeout(resolve, context.agentDelayMs))
   }
   let serviceResult
+  let executionError = null
   let capturedUsage = null
   let capturedResponseMeta = null
   let capturedProvenance = null
@@ -441,23 +466,27 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
       },
     })
     // Service functions now return { text, provenance }
-    capturedProvenance = serviceResult.provenance || null
+    capturedProvenance = serviceResult?.provenance || null
   } catch (err) {
-    serviceResult = {
-      text: `Error: ${err.message}`,
-      provenance: {
-        source: 'error',
-        reason: 'service_call_failed',
-        message: err.message,
-        illustrative: false,
-      },
+    executionError = stepError(err?.code, err?.message)
+    capturedProvenance = {
+      source: 'error',
+      reason: 'service_call_failed',
+      message: executionError.message,
+      illustrative: false,
     }
-    capturedProvenance = serviceResult.provenance
   }
 
-  const result = serviceResult.text || serviceResult
+  // Services return `{ text, provenance }`; a plain value is accepted as-is.
+  const output = typeof serviceResult?.text === 'string' ? serviceResult.text : serviceResult
+  if (!executionError && (!output || (typeof output === 'string' && !output.trim()))) {
+    executionError = stepError('EMPTY_OUTPUT', 'Agent returned no output')
+  }
+  // A failure is never turned into an output string (#134).
+  const result = executionError ? null : output
 
   let paymentResult = { success: false, txHash: null }
+  let directPaymentOutcome = null
   const directPayment =
     typeof context.sendPayment === 'function'
       ? context.sendPayment
@@ -466,8 +495,9 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
         : null
   // Direct payment is the fallback settlement, so it only runs when the
   // x402 attempt is a documented terminal failure (or when there was no
-  // x402 attempt at all) — never while its outcome is unknown.
-  if (fallbackPermitted && directPayment) {
+  // x402 attempt at all) — never while its outcome is unknown. A failed
+  // execution starts no new payment; a charge that already happened is kept.
+  if (!executionError && fallbackPermitted && directPayment) {
     try {
       // Pass the exact quoted decimal string. Re-formatting it with
       // parseFloat(...).toFixed(2) would silently round a precise amount.
@@ -477,7 +507,10 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
         quote.amount,
         `pay:${agent.id}`
       )
+      directPaymentOutcome =
+        paymentResult.outcome || (paymentResult.success ? 'confirmed' : 'failed')
     } catch (err) {
+      directPaymentOutcome = 'failed'
       logger.error('xlm_fallback_payment_failed', {
         correlationId: context.correlationId,
         agentId: agent.id,
@@ -548,6 +581,14 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   }
   return {
     result,
+    executionStatus: executionError ? 'failed' : 'success',
+    error: executionError,
+    paymentStatus: derivePaymentStatus({
+      paymentSuccess: settled,
+      paymentReconciliationRequired,
+      paymentAttempt,
+      directPaymentOutcome,
+    }),
     paymentMethod: settled ? (paymentResult.success ? 'stellar-xlm' : 'x402') : 'none',
     paymentSuccess: settled,
     paidVia: settled ? (paymentResult.success ? 'stellar-xlm-direct' : 'x402') : 'none',
@@ -651,6 +692,8 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   let xlmFallbackCount = 0
   let unpaidCount = 0
   let accumulatedContext = ''
+  // Failed output stays out of later prompts unless the caller opts in (#134).
+  const failedOutputPolicy = context.failedOutputPolicy || DEFAULT_FAILED_OUTPUT_POLICY
 
   const readiness = await currentWalletReadiness()
 
@@ -817,7 +860,14 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
     const agent = getAgentById(subtask.agentId)
     if (!agent) {
-      results.push({ agentId: subtask.agentId, stepId: subtask.stepId, error: 'Agent not found' })
+      results.push({
+        agentId: subtask.agentId,
+        stepId: subtask.stepId,
+        executionStatus: 'failed',
+        paymentStatus: 'not_attempted',
+        output: null,
+        error: stepError('AGENT_NOT_FOUND', 'Agent not found'),
+      })
       continue
     }
 
@@ -826,9 +876,16 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     if (exceedsBudget(totalSpent, cost, exactBudget)) {
       broadcastFn?.({
         ...buildBudgetLimitEvent(agent, exactBudget, totalSpent),
+        agentId: agent.id,
+        executionStatus: 'skipped',
+        paymentStatus: 'not_attempted',
         timestamp: new Date().toISOString(),
       })
-      results.push(buildSkipResult(agent, exactBudget, totalSpent))
+      results.push({
+        ...buildSkipResult(agent, exactBudget, totalSpent),
+        stepId: subtask.stepId,
+        agentName: agent.name,
+      })
       continue
     }
 
@@ -878,12 +935,6 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       })
     }
 
-    if (agentResponse && agentResponse.result) {
-      accumulatedContext =
-        typeof agentResponse.result === 'string'
-          ? agentResponse.result
-          : JSON.stringify(agentResponse.result)
-    }
     totalSpent = totalSpent.plus(cost)
 
     const bucket = paymentBucket(agentResponse.paidVia)
@@ -918,6 +969,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       model: agent.model,
       input: subtask.input,
       output: agentResponse.result,
+      // Execution and payment are reported independently (#134): a failed step
+      // keeps any charge that settled, and a successful one may be unpaid.
+      executionStatus: agentResponse.executionStatus,
+      paymentStatus: agentResponse.paymentStatus,
+      error: agentResponse.error || null,
       // `cost`/`currency` remain the quoted price for compatibility. The
       // settled values below report what was actually transferred (#130).
       cost: agent.price,
@@ -951,6 +1007,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     }
 
     results.push(agentResult)
+    accumulatedContext = nextStepContext(accumulatedContext, agentResult, failedOutputPolicy)
     payments.push(agentResponse)
 
     broadcastFn?.({
@@ -959,6 +1016,9 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       agentId: agent.id,
       resultPreview:
         typeof agentResponse.result === 'string' ? agentResponse.result.substring(0, 150) : '',
+      executionStatus: agentResponse.executionStatus,
+      paymentStatus: agentResponse.paymentStatus,
+      error: agentResponse.error || null,
       cost: agent.price,
       currency: agent.currency,
       quotedAmount: agentResponse.quotedAmount ?? agent.price,
@@ -1024,9 +1084,13 @@ Respond ONLY with valid JSON (no markdown, no code fences):
   // Provider token usage, aggregated separately from the settled marketplace
   // totals above (totalSpent / paymentProtocol / etc. are untouched by this).
   const usageSummary = summarizeUsageByPhase(usageEntries)
+  const outcome = deriveRunOutcome(results)
+  const stepCounts = countSteps(results)
 
   broadcastFn?.({
     type: 'orchestrator_complete',
+    outcome,
+    stepCounts,
     // `totalSpent` is the quoted/reserved amount the budget guardrail tracked.
     // Settled totals are reported separately, per asset (#130).
     totalSpent: quotedTotal,
@@ -1053,6 +1117,9 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
   return {
     task,
+    // completed | partial | failed, derived from the steps' executionStatus.
+    outcome,
+    stepCounts,
     plan: plan.plan,
     budget: typeof budget === 'number' ? budget : exactBudget.toNumber(),
     budgetExact: exactBudget.toJSON(),

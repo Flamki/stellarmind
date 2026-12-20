@@ -67,7 +67,7 @@ function renderLiveChips(r = activeRun) {
   const elapsedSec = (elapsedMs / 1000).toFixed(1)
   const { planned, completed, percent } = getRunProgressInfo(r)
   const progress = planned > 0 ? `${completed}/${planned}` : `${completed}`
-  const status = r.running ? 'Running' : 'Complete'
+  const status = r.running ? 'Running' : RunOutcome.view(r.outcome).label
 
   document.getElementById('result-chips').innerHTML = `
     <div class="chip">Status: <span class="v">${status}</span></div>
@@ -79,8 +79,8 @@ function renderLiveChips(r = activeRun) {
   document.getElementById('progress-fill').style.width = `${percent.toFixed(1)}%`
   document.getElementById('progress-percent').textContent = `${Math.round(percent)}%`
   document.getElementById('progress-label').textContent = r.running
-    ? `Running · ${progress} agents complete`
-    : `Completed · ${progress} agents complete`
+    ? `Running · ${progress} agents finished${r.failed ? ` (${r.failed} failed)` : ''}`
+    : `${status} · ${r.counts ? RunOutcome.countsLabel(r.counts) : `${progress} agents finished`}`
 }
 
 function normalizeFinalAnswer(text) {
@@ -99,18 +99,17 @@ function showResult(r) {
 
   p.classList.add('visible')
   p.classList.remove('running')
-  setResultTag('Complete', 'green')
+  const outcome = RunOutcome.runOutcome(r)
+  const outcomeView = RunOutcome.view(outcome)
+  const counts = RunOutcome.countSteps(r.results)
+  setResultTag(outcomeView.label, outcomeView.tone)
   stopRunHeartbeat()
 
-  document.getElementById('result-status-line').textContent =
-    'Execution complete. Final answer and per-agent outputs are shown below.'
+  document.getElementById('result-status-line').textContent = outcomeView.statusLine
 
-  const successful = (r.results || []).filter((x) => !x.skipped)
-  const preferred =
-    successful.find((x) => x.agentId === 'summary-bot') ||
-    successful.find((x) => x.agentId === 'analyst-bot') ||
-    successful[0]
-  const finalAnswer = normalizeFinalAnswer(preferred?.output || 'No final answer returned.')
+  const finalAnswer = normalizeFinalAnswer(
+    RunOutcome.preferredOutput(r.results) || RunOutcome.finalAnswerFallback(outcome)
+  )
 
   // Check if any results used demo/fallback responses
   const hasDemoResults = (r.results || []).some(
@@ -119,15 +118,13 @@ function showResult(r) {
 
   let details = ''
   for (const x of r.results || []) {
-    if (x.skipped) {
-      details += `\n[SKIPPED] ${x.agentId}: ${x.reason}\n`
-    } else {
-      const provenanceLabel = formatProvenanceLabel(x.provenance)
-      details += `\n--- ${x.agentName} ${provenanceLabel} (${x.cost} ${x.currency}) ---\n${x.output}\n`
-    }
-    details += x.skipped
-      ? `\n[SKIPPED] ${x.agentId}: ${x.reason}\n`
-      : `\n--- ${x.agentName} (quoted ${x.cost} ${x.currency}; settled ${formatSettlementLabel(x)}) ---\n${x.output}\n`
+    const settlement = formatSettlementLabel(x)
+    const provenanceLabel = formatProvenanceLabel(x.provenance)
+    details += RunOutcome.stepDetails(
+      x,
+      `${x.agentName} ${provenanceLabel ? `${provenanceLabel} ` : ''}(quoted ${x.cost} ${x.currency}; settled ${settlement})`,
+      settlement
+    )
   }
 
   const demoNotice = hasDemoResults
@@ -144,7 +141,8 @@ function showResult(r) {
     .join(' ')
 
   ch.innerHTML = `
-    <div class="chip">Agents: <span class="v">${r.agentsUsed || 0}</span></div>
+    <div class="chip">Outcome: <span class="v">${outcomeView.label}</span></div>
+    <div class="chip">Agents: <span class="v">${RunOutcome.countsLabel(counts)}</span></div>
     <div class="chip">Quoted: <span class="v">${r.quotedTotal || r.totalSpent || '0'} USDC</span></div>
     <div class="chip">Settled: <span class="v">${formatAssetTotals(r.settledTotals)}</span></div>
     <div class="chip">TXs: <span class="v">${r.txCount || 0}</span></div>
@@ -157,16 +155,15 @@ function showResult(r) {
 
   if (activeRun) {
     activeRun.running = false
-    activeRun.completed = Number(r.agentsUsed || activeRun.completed || 0)
-    activeRun.planned = Math.max(
-      activeRun.planned || 0,
-      Number(r.agentsUsed || 0) + Number(r.agentsSkipped || 0)
-    )
+    activeRun.outcome = outcome
+    activeRun.counts = counts
+    activeRun.completed = counts.success
+    activeRun.planned = Math.max(activeRun.planned || 0, counts.total)
     activeRun.spent = Number.parseFloat(r.quotedTotal || r.totalSpent || activeRun.spent || 0)
   }
 
   renderLiveChips(activeRun)
-  pushLiveLine('Final answer generated')
+  pushLiveLine(outcomeView.liveLine)
 }
 
 /**
@@ -307,7 +304,8 @@ function closeRunDetail() {
 }
 
 function renderRunDetail(run) {
-  const status = run.status || 'unknown'
+  // Lifecycle status until the run finishes, then its outcome (#134).
+  const status = RunOutcome.historyStatus(run)
   const statusClass = `status-${status}`
   const created = run.createdAt ? new Date(run.createdAt).toLocaleString() : '—'
   const completed = run.completedAt ? new Date(run.completedAt).toLocaleString() : '—'
@@ -408,9 +406,13 @@ function renderRunDetail(run) {
     document.getElementById('detail-outputs').innerHTML = outputs
       .map((o, i) => {
         const agent = o.agent || o.agentId || `step-${i + 1}`
-        const content = o.content || o.result || o.response || o.text || JSON.stringify(o, null, 2)
+        const stepStatus = RunOutcome.stepStatus(o)
+        const content =
+          stepStatus === 'failed'
+            ? RunOutcome.errorMessage(o.error || o.provenance)
+            : o.content || o.result || o.response || o.text || JSON.stringify(o, null, 2)
         return `<div class="output-item">
-          <div class="output-header">${i + 1}. ${escapeHtml(agent)}</div>
+          <div class="output-header">${i + 1}. ${escapeHtml(agent)} [${stepStatus}]</div>
           <pre class="output-content">${escapeHtml(content)}</pre>
         </div>`
       })

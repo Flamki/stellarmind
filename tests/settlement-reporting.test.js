@@ -31,6 +31,8 @@ import {
 import { orchestrate } from '../src/agents/orchestrator.js'
 import { InMemoryRunHistoryStore } from '../src/storage/run-history.js'
 import { resolveNetworkProfile } from '../src/stellar/network.js'
+// Classic script the dashboard loads before rendering.js; defines `RunOutcome`.
+import '../public/assets/js/run-outcome.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const networkProfile = resolveNetworkProfile({})
