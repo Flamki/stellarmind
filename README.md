@@ -139,6 +139,12 @@ The run-history file uses schema versioning for safe migrations:
   and leave the file untouched — these are distinct from a missing file and are never treated as
   corruption
 
+Writes to the run-history file are serialized through a per-store queue. Each write goes to its own
+temp file, is fsynced, and atomically renamed over the history file, so concurrent events cannot
+race. A failed write is reported to its caller and never blocks later writes (each write contains
+the full state). A run's terminal summary is persisted only after all of its earlier events, and the
+store is flushed before the final response and on `SIGTERM`/`SIGINT` shutdown.
+
 ### 3) Prepare USDC trustlines
 
 ```bash

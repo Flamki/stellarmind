@@ -956,6 +956,10 @@ suffix before a fresh store is started. Permission/I-O errors reading the file, 
 (newer-than-supported) schema versions, fail startup with an actionable error and leave the file
 untouched instead of being treated as corruption.
 
+Writes are serialized and atomically replaced (temp file + rename), and a run's events are flushed
+to disk before its completion is recorded, so `GET /api/runs/:id` after a sync response — or after a
+graceful restart — always shows the complete event order and terminal summary.
+
 **Query parameters** (all optional):
 
 | Parameter     | Description                                                                                                                        |
