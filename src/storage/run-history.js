@@ -26,6 +26,96 @@ export const INTERRUPTED_REASON_SERVER_RESTART = 'server_restart'
 // a 409. After it, the key is free to be reused.
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000
 
+// Retention defaults (issue #138). History retention is a *terminal* concern:
+// an active run is live execution state, not a history record, so it is never
+// evicted to make room for newer entries.
+export const DEFAULT_MAX_ACTIVE_RUNS = 50
+export const DEFAULT_MAX_TERMINAL_EVENTS = 500
+export const DEFAULT_MAX_TERMINAL_EVENT_BYTES = 512 * 1024
+
+// Explicit admission rules: an active run is never dropped silently, so a new
+// run that would exceed `maxActiveRuns` is rejected instead. Callers get a
+// machine-readable 503 (`ACTIVE_RUN_CAPACITY_EXCEEDED`) rather than a history
+// hole or an evicted run that still has work in flight.
+export class ActiveRunCapacityError extends Error {
+  constructor({ limit, activeRuns }) {
+    super(
+      `Active run capacity exceeded: ${activeRuns} run(s) already active, limit is ${limit}. ` +
+        'Wait for an active run to finish before submitting another.'
+    )
+    this.name = 'ActiveRunCapacityError'
+    this.code = 'ACTIVE_RUN_CAPACITY_EXCEEDED'
+    this.status = 503
+    // Admission is transient: an active run finishing frees a slot.
+    this.retryAfter = 5
+    // The message is an operational admission rule, safe to surface in prod.
+    this.expose = true
+    this.limit = limit
+    this.activeRuns = activeRuns
+    this.details = [
+      {
+        field: 'activeRuns',
+        reason: 'Active orchestration runs are never evicted to admit new work',
+        limit,
+        activeRuns,
+      },
+    ]
+  }
+}
+
+/** An active run is execution in progress, not a history record. */
+function isActiveRun(run) {
+  return run?.status === 'running'
+}
+
+function toOptionalLimit(value, fallback, minimum) {
+  const parsed = Number.parseInt(value, 10)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(minimum, parsed)
+}
+
+function sortableMs(value) {
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY
+}
+
+/**
+ * Terminal ordering key: completion time, then last update, then creation.
+ * Explicit timestamps (not array position) make eviction deterministic across
+ * restarts, where the file may hold runs in any stored order.
+ */
+function terminalOrderKey(run) {
+  return {
+    completedMs: sortableMs(run?.completedAt),
+    updatedMs: sortableMs(run?.updatedAt),
+    createdMs: sortableMs(run?.createdAt),
+    id: String(run?.id ?? ''),
+  }
+}
+
+/**
+ * Recency only: newest terminal run first, by completion, update, then creation
+ * time. Returns 0 when all three tie — the caller supplies the final tie-break
+ * (insertion order), which keeps runs created within the same millisecond in
+ * the order they were actually created (issue #138).
+ */
+function compareTerminalRecency(a, b) {
+  const aKey = terminalOrderKey(a)
+  const bKey = terminalOrderKey(b)
+  if (aKey.completedMs !== bKey.completedMs) return bKey.completedMs - aKey.completedMs
+  if (aKey.updatedMs !== bKey.updatedMs) return bKey.updatedMs - aKey.updatedMs
+  if (aKey.createdMs !== bKey.createdMs) return bKey.createdMs - aKey.createdMs
+  return 0
+}
+
+function eventBytes(event) {
+  try {
+    return Buffer.byteLength(JSON.stringify(event) ?? '', 'utf8')
+  } catch {
+    return 0
+  }
+}
+
 function createRunId() {
   return `run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
 }
@@ -101,6 +191,9 @@ function normalizeRunRecord(run) {
     usage: run.usage ?? null,
     txProofs: Array.isArray(run.txProofs) ? run.txProofs : [],
     events: Array.isArray(run.events) ? run.events : [],
+    // Always a boolean: a client must be able to tell "nothing was dropped"
+    // from "this field is simply absent" (issue #138).
+    eventsTruncated: run.eventsTruncated === true,
   }
 
   normalized.outputAvailable = Boolean(
@@ -123,11 +216,129 @@ function normalizeRunRecord(run) {
 }
 
 export class InMemoryRunHistoryStore {
-  constructor(maxRuns = 200, { idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS } = {}) {
-    this.maxRuns = maxRuns
+  constructor(
+    maxRuns = 200,
+    {
+      idempotencyTtlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
+      maxActiveRuns = DEFAULT_MAX_ACTIVE_RUNS,
+      maxTerminalEvents = DEFAULT_MAX_TERMINAL_EVENTS,
+      maxTerminalEventBytes = DEFAULT_MAX_TERMINAL_EVENT_BYTES,
+    } = {}
+  ) {
+    // Retained terminal runs (issue #138). Active runs are bounded separately
+    // by admission, never by this limit.
+    this.maxRuns = toOptionalLimit(maxRuns, 200, 1)
     this.idempotencyTtlMs = idempotencyTtlMs
+    this.maxActiveRuns = toOptionalLimit(maxActiveRuns, DEFAULT_MAX_ACTIVE_RUNS, 1)
+    this.maxTerminalEvents = toOptionalLimit(maxTerminalEvents, DEFAULT_MAX_TERMINAL_EVENTS, 1)
+    this.maxTerminalEventBytes = toOptionalLimit(
+      maxTerminalEventBytes,
+      DEFAULT_MAX_TERMINAL_EVENT_BYTES,
+      1
+    )
     this.runs = []
     this.idempotencyMap = new Map()
+  }
+
+  /**
+   * Runs to keep in history: every active run, plus the newest `maxRuns`
+   * terminal runs in deterministic terminal order. Pure — `_applyRetention`
+   * is what assigns the result.
+   */
+  _selectRetainedRuns() {
+    const active = []
+    const terminal = []
+    this.runs.forEach((run, index) => {
+      // `this.runs` is newest-first, so the array index is the final
+      // deterministic tie-break: runs created within the same millisecond are
+      // still ordered as they were inserted, newest first.
+      if (isActiveRun(run)) active.push(run)
+      else terminal.push({ run, index })
+    })
+
+    terminal.sort((a, b) => compareTerminalRecency(a.run, b.run) || a.index - b.index)
+    const retainedTerminal = terminal.slice(0, this.maxRuns).map((entry) => entry.run)
+    const retainedIds = new Set([...active, ...retainedTerminal].map((run) => run.id))
+
+    // Preserve the store's existing order (newest created at the head); the
+    // selection above decides *what* survives, not where it sits.
+    return this.runs.filter((run) => retainedIds.has(run.id))
+  }
+
+  /**
+   * Enforces terminal retention without touching active runs.
+   * @returns {number} how many terminal runs were evicted
+   */
+  _applyRetention() {
+    const before = this.runs.length
+    this.runs = this._selectRetainedRuns()
+    return before - this.runs.length
+  }
+
+  /** Active runs currently in the store (diagnostics/assertions). */
+  get activeRunCount() {
+    return this.runs.reduce((count, run) => count + (isActiveRun(run) ? 1 : 0), 0)
+  }
+
+  /**
+   * Bounds one terminal run's event list by count and serialized UTF-8 bytes
+   * (issue #138). The newest events are kept, in their original order, and
+   * truncation is recorded on the run. `summary`, `txProofs`, `results` and
+   * `paymentAttempts` are never touched — the proofs and totals stay readable
+   * after history is trimmed.
+   *
+   * Active runs are left alone: their events are still being produced.
+   *
+   * @returns {boolean} whether this pass dropped anything
+   */
+  _applyEventRetention(run) {
+    if (!run || isActiveRun(run)) return false
+    const events = Array.isArray(run.events) ? run.events : []
+    if (events.length === 0) {
+      if (run.eventsTruncated === undefined) run.eventsTruncated = false
+      return false
+    }
+
+    let keptCount = 0
+    let keptBytes = 0
+    // Walk newest → oldest and stop at the first event that no longer fits
+    // either bound, so the retained set is always a contiguous newest window.
+    for (let index = events.length - 1; index >= 0; index--) {
+      const bytes = eventBytes(events[index])
+      if (keptCount >= this.maxTerminalEvents) break
+      if (keptBytes + bytes > this.maxTerminalEventBytes) break
+      keptCount += 1
+      keptBytes += bytes
+    }
+
+    const dropped = events.length - keptCount
+    if (dropped === 0) {
+      if (run.eventsTruncated === undefined) run.eventsTruncated = false
+      return false
+    }
+
+    const droppedBytes = events.slice(0, dropped).reduce((sum, event) => sum + eventBytes(event), 0)
+    run.events = events.slice(dropped)
+    run.eventsTruncated = true
+    run.eventRetention = {
+      maxEvents: this.maxTerminalEvents,
+      maxBytes: this.maxTerminalEventBytes,
+      retainedEvents: keptCount,
+      droppedEvents: dropped,
+      retainedBytes: keptBytes,
+      droppedBytes,
+      truncatedAt: run.completedAt || run.updatedAt || new Date().toISOString(),
+    }
+    return true
+  }
+
+  /** Applies terminal event bounds to every terminal run. */
+  _applyEventRetentionToAll() {
+    let changed = false
+    for (const run of this.runs) {
+      if (this._applyEventRetention(run)) changed = true
+    }
+    return changed
   }
 
   _isIdempotencyExpired(record, now = Date.now()) {
@@ -153,6 +364,14 @@ export class InMemoryRunHistoryStore {
   async init() {}
 
   async createRun({ task, budget, source, idempotencyKey, idempotencyFingerprint }) {
+    // Admission (issue #138): an active run is never evicted to make room, so
+    // capacity is enforced before the new record exists. Terminal retention
+    // below can only evict finished runs.
+    const activeRuns = this.activeRunCount
+    if (activeRuns >= this.maxActiveRuns) {
+      throw new ActiveRunCapacityError({ limit: this.maxActiveRuns, activeRuns })
+    }
+
     const now = new Date().toISOString()
     const run = {
       id: createRunId(),
@@ -170,6 +389,9 @@ export class InMemoryRunHistoryStore {
       outputAvailable: false,
       error: null,
       events: [],
+      // Set by terminal event retention when older events are dropped, so a
+      // short event list is never mistaken for the complete history (#138).
+      eventsTruncated: false,
       txProofs: [],
       // Payment attempts for this run (#131). Each entry is one logical
       // charge; an `unknown` attempt stays here until reconciliation
@@ -183,7 +405,7 @@ export class InMemoryRunHistoryStore {
       idempotencyFingerprint: idempotencyFingerprint || null,
     }
     this.runs.unshift(run)
-    this.runs = this.runs.slice(0, this.maxRuns)
+    this._applyRetention()
     if (idempotencyKey) {
       this.idempotencyMap.set(idempotencyKey, {
         runId: run.id,
@@ -220,6 +442,9 @@ export class InMemoryRunHistoryStore {
     if (!run) return
     run.events.push(toAuditEvent(event))
     run.updatedAt = new Date().toISOString()
+    // A terminal run's event list is history, so it stays bounded even if a
+    // late event (e.g. an interruption notice) is appended after completion.
+    this._applyEventRetention(run)
   }
 
   /**
@@ -353,6 +578,10 @@ export class InMemoryRunHistoryStore {
       entries: result.usage?.entries || [],
       summary: result.usage?.summary || summarizeUsageByPhase([]),
     }
+    // This run is terminal now: bound its event history and admit it into
+    // terminal retention without ever touching runs that are still active.
+    this._applyEventRetention(run)
+    this._applyRetention()
   }
 
   async failRun(runId, err) {
@@ -371,6 +600,8 @@ export class InMemoryRunHistoryStore {
     run.output = null
     run.results = Array.isArray(run.results) ? run.results : []
     run.outputAvailable = false
+    this._applyEventRetention(run)
+    this._applyRetention()
   }
 
   /**
@@ -411,6 +642,11 @@ export class InMemoryRunHistoryStore {
         })
       )
       recoveredIds.push(run.id)
+    }
+
+    if (recoveredIds.length > 0) {
+      this._applyEventRetentionToAll()
+      this._applyRetention()
     }
 
     return recoveredIds
@@ -512,7 +748,7 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
     }
 
     if (Array.isArray(runs)) {
-      this.runs = runs.slice(0, this.maxRuns)
+      this.runs = runs.slice()
     }
     if (Array.isArray(idempotency)) {
       for (const [key, record] of idempotency) {
@@ -528,9 +764,21 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
         })
       }
     }
+    // Loaded history is trimmed with the same rules as a live store (issue
+    // #138): terminal runs are evicted oldest-first up to the configured
+    // limits, active runs are kept, and oversized terminal event lists are
+    // truncated (and marked) instead of being carried whole in memory.
+    // Startup recovery below is what turns orphaned `running` entries
+    // terminal, so they stay protected until then.
+    let retentionChanged = false
+    if (this._applyRetention() > 0) retentionChanged = true
+    if (this._applyEventRetentionToAll()) retentionChanged = true
+    if (retentionChanged) {
+      console.warn(`  run history: applied configured retention while loading ${this.filePath}`)
+    }
     this._pruneIdempotency()
     // If migration occurred, persist the new format
-    if (version === LEGACY_VERSION) {
+    if (version === LEGACY_VERSION || retentionChanged) {
       await this.persist()
     }
   }
@@ -640,7 +888,10 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
       const payload = JSON.stringify(
         {
           version: CURRENT_SCHEMA_VERSION,
-          runs: this.runs.slice(0, this.maxRuns),
+          // Persist only what retention allows: active runs plus the retained
+          // terminal window, never a positional slice that could drop an
+          // active run (issue #138).
+          runs: this._selectRetainedRuns(),
           idempotency: Array.from(this.idempotencyMap.entries()),
         },
         null,
@@ -749,8 +1000,17 @@ export class FileRunHistoryStore extends InMemoryRunHistoryStore {
 
 export async function createRunHistoryStore(config) {
   const storage = (config.runHistoryStorage || 'file').toLowerCase()
-  const storeOptions =
-    config.idempotencyTtlMs > 0 ? { idempotencyTtlMs: config.idempotencyTtlMs } : {}
+  // Only forward explicitly configured values so the store's own defaults stay
+  // authoritative for anything unset (issue #138).
+  const storeOptions = {
+    idempotencyTtlMs: config.idempotencyTtlMs > 0 ? config.idempotencyTtlMs : undefined,
+    maxActiveRuns: config.runHistoryMaxActiveRuns ?? undefined,
+    maxTerminalEvents: config.runHistoryMaxTerminalEvents ?? undefined,
+    maxTerminalEventBytes: config.runHistoryMaxTerminalEventBytes ?? undefined,
+  }
+  for (const [key, value] of Object.entries(storeOptions)) {
+    if (value === undefined) delete storeOptions[key]
+  }
   const store =
     storage === 'memory'
       ? new InMemoryRunHistoryStore(config.runHistoryMaxRuns, storeOptions)
