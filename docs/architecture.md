@@ -340,6 +340,33 @@ mappings are dropped on lookup, on load and on every save. With `RUN_HISTORY_STO
 mappings last only until restart. A run interrupted by a restart is marked failed, and replaying its
 key returns that failure until the mapping expires; use a new key to retry the work.
 
+### Run history retention and active-run admission (#138)
+
+Run history holds two different kinds of records, and they are bounded differently.
+
+An **active run** (`status: running`) is execution state, not history. Retention never evicts one to
+make room for a newer record: a run whose work is still in flight stays readable and completable.
+The number of concurrently active runs is bounded at admission instead, by
+`RUN_HISTORY_MAX_ACTIVE_RUNS` (default 50). Once that many are active, a new submission is rejected
+with `503` `ACTIVE_RUN_CAPACITY_EXCEEDED` and a `Retry-After: 5` header, with `details` carrying
+`limit` and `activeRuns`; nothing is dropped to accommodate it.
+
+A **terminal run** (completed, failed or interrupted) is history. `RUN_HISTORY_MAX_RUNS`
+(default 200) keeps the newest terminal runs and drops the oldest. The limit counts terminal runs
+only, so a burst of long-running work can never push completed records out and can never be pushed
+out itself.
+
+A terminal run's **event list** is also bounded, by `RUN_HISTORY_MAX_TERMINAL_EVENTS` (default 500)
+and `RUN_HISTORY_MAX_TERMINAL_EVENT_BYTES` (default 524288, 512 KiB of serialized UTF-8). Retention
+walks newest to oldest and keeps the contiguous newest window that fits both bounds, so the retained
+events are always the most recent ones rather than an arbitrary sample. When anything is dropped the
+run is marked `eventsTruncated: true` (surfaced on `GET /api/runs/:id` and in run list summaries),
+so a short `eventCount` is never mistaken for the run's full event history. Summary, `results`,
+`output` and `txProofs` are never trimmed; only the event log is. Retention is applied when a run
+goes terminal, before responding, and again on load and on every save, so a file written by an older
+build is trimmed on the first read and persisted in the trimmed shape. The active-run counts
+reported by `GET /api/status` include these three limits.
+
 ## Key Configuration
 
 Driven by environment variables (see [`.env.example`](../.env.example) and
