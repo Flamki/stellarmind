@@ -138,6 +138,20 @@ carries `pagination.hasMore` and `pagination.nextCursor`). See
       "memo": "test payment",
       "memo_type": "text",
       "feeCharged": "100",
+      "networkFee": {
+        "status": "charged",
+        "asset": "XLM",
+        "unit": "stroops",
+        "stroops": "100",
+        "amount": "0.00001",
+        "amountExact": "0.0000100",
+        "display": "0.00001 XLM",
+        "maxFeeStroops": "100",
+        "maxFeeAmount": "0.00001",
+        "payer": null,
+        "source": "horizon_tx",
+        "reason": null
+      },
       "operationCount": 1,
       "successful": true,
       "operations": [

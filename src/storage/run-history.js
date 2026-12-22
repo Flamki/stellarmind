@@ -297,6 +297,10 @@ export class InMemoryRunHistoryStore {
         network: payment.settledNetwork ?? payment.settlement?.network ?? null,
         quotedAmount: payment.quotedAmount ?? null,
         quotedAsset: payment.quotedAsset ?? null,
+        quotedServiceCharge: payment.quotedServiceCharge ?? null,
+        settledTransfer: payment.settledTransfer ?? null,
+        networkFee: payment.networkFee ?? null,
+        feeCharged: payment.feeCharged ?? payment.networkFee?.stroops ?? null,
         settlementPolicy: payment.settlement?.policy ?? null,
       }))
 
@@ -316,6 +320,7 @@ export class InMemoryRunHistoryStore {
       quotedTotal: result.quotedTotal ?? result.totalSpent,
       settledTotals: result.settledTotals || [],
       settledSummary: result.settledSummary || 'none',
+      networkFeeSummary: result.networkFeeSummary || null,
       settlementConversionPolicy: result.settlementConversionPolicy || {
         applied: false,
         reason: 'No cross-asset conversion is configured.',

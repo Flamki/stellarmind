@@ -22,6 +22,13 @@
 
 import { Asset, Keypair, Memo, Operation, TransactionBuilder } from '@stellar/stellar-sdk'
 import { SubmissionQueueError } from './submission-coordinator.js'
+import {
+  FeePolicyError,
+  NETWORK_FEE_STATUSES,
+  normalizeNetworkFee,
+  resolveDirectFeePolicy,
+  selectBoundedTransactionFee,
+} from './network-fee.js'
 
 const TX_TIMEOUT_SECONDS = 30
 // A transaction past its max time can never be applied; wait this long past it
@@ -64,6 +71,8 @@ export function createPaymentSender({
   coordinator,
   passphrase,
   explorerUrl = () => undefined,
+  feePolicy = resolveDirectFeePolicy(),
+  fetchBaseFee = null,
   maxAttempts = 2,
   resolveChecks = 3,
   resolveDelayMs = 2000,
@@ -82,7 +91,13 @@ export function createPaymentSender({
     for (let check = 0; check < resolveChecks; check += 1) {
       try {
         const found = await lookupTransaction(record.hash)
-        if (found?.found) return { state: 'confirmed', ledger: found.ledger }
+        if (found?.found) {
+          return {
+            state: 'confirmed',
+            ledger: found.ledger,
+            feeCharged: found.feeCharged ?? found.fee_charged ?? null,
+          }
+        }
         if (now() >= record.expiresAt + EXPIRY_GRACE_MS) return { state: 'not_applied' }
       } catch (err) {
         logger.warn?.(`Could not look up transaction ${record.hash}: ${err.message}`)
@@ -96,9 +111,53 @@ export function createPaymentSender({
     return { ...base, ...extra }
   }
 
-  async function attemptPayments(senderKeypair, recipient, amount, memo, queueWaitMs) {
+  async function attemptPayments(
+    senderKeypair,
+    recipient,
+    amount,
+    memo,
+    queueWaitMs,
+    paymentOptions = {}
+  ) {
     const account = senderKeypair.publicKey()
     const base = { queueWaitMs, attempts: 0 }
+
+    // Resolve the bounded fee BEFORE touching sequence numbers or submitting.
+    let feeSelection
+    try {
+      let suggestedBaseFeeStroops = null
+      if (paymentOptions?.feeStroops == null && typeof fetchBaseFee === 'function') {
+        try {
+          suggestedBaseFeeStroops = await fetchBaseFee()
+        } catch (feeErr) {
+          logger.warn?.(`Failed to fetch dynamic base fee, using policy default: ${feeErr.message}`)
+        }
+      }
+      feeSelection = selectBoundedTransactionFee({
+        feePolicy,
+        requestedFeeStroops: paymentOptions?.feeStroops ?? null,
+        suggestedBaseFeeStroops,
+        operationCount: 1,
+        rejectOnExceed: true,
+      })
+    } catch (err) {
+      return outcomeOf(base, {
+        success: false,
+        outcome: 'failed',
+        errorType: err instanceof FeePolicyError ? err.code : 'INVALID_FEE_POLICY',
+        error: err.message,
+        ...(err.maxFeeStroops !== undefined ? { maxFeeStroops: err.maxFeeStroops } : {}),
+        ...(err.requestedFeeStroops !== undefined
+          ? { requestedFeeStroops: err.requestedFeeStroops }
+          : {}),
+        networkFee: normalizeNetworkFee({
+          status: NETWORK_FEE_STATUSES.NOT_APPLICABLE,
+          payer: 'orchestrator',
+          source: 'fee_policy',
+          reason: 'rejected_by_fee_policy',
+        }),
+      })
+    }
 
     // 1. Settle any earlier uncertain submission before building a new one.
     const prior = uncertain.get(account)
@@ -111,6 +170,13 @@ export function createPaymentSender({
           errorType: 'PRIOR_SUBMISSION_UNRESOLVED',
           error: `Earlier submission ${prior.hash} for this account is still unresolved; not submitting another`,
           txHash: prior.hash,
+          networkFee: normalizeNetworkFee({
+            status: NETWORK_FEE_STATUSES.PENDING,
+            maxFee: prior.maxFeeStroops ?? null,
+            payer: 'orchestrator',
+            source: 'submission_pending',
+            reason: 'prior_submission_unresolved',
+          }),
         })
       }
       uncertain.delete(account)
@@ -126,7 +192,7 @@ export function createPaymentSender({
       try {
         const loaded = await loadAccount(account)
         const builder = new TransactionBuilder(loaded, {
-          fee: '100',
+          fee: feeSelection.feeStroops,
           networkPassphrase: passphrase,
         })
         builder.addOperation(
@@ -147,6 +213,13 @@ export function createPaymentSender({
           outcome: 'failed',
           errorType: 'ACCOUNT_LOAD_FAILED',
           error: err.message,
+          networkFee: normalizeNetworkFee({
+            status: NETWORK_FEE_STATUSES.NOT_APPLICABLE,
+            maxFee: feeSelection.feeStroops,
+            payer: 'orchestrator',
+            source: 'not_submitted',
+            reason: 'account_load_failed',
+          }),
         })
       }
 
@@ -155,15 +228,35 @@ export function createPaymentSender({
 
       try {
         const result = await submitTransaction(tx)
+        const reportedFee = result?.fee_charged ?? result?.feeCharged ?? null
+        const networkFee =
+          reportedFee !== null && reportedFee !== undefined
+            ? normalizeNetworkFee({
+                feeCharged: reportedFee,
+                maxFee: feeSelection.feeStroops,
+                payer: 'orchestrator',
+                source: 'horizon_submit',
+              })
+            : normalizeNetworkFee({
+                status: NETWORK_FEE_STATUSES.UNKNOWN,
+                maxFee: feeSelection.feeStroops,
+                payer: 'orchestrator',
+                source: 'horizon_submit',
+                reason: 'ledger_fee_not_reported',
+              })
         return outcomeOf(base, {
           success: true,
           outcome: 'confirmed',
           txHash: result.hash || txHash,
           ledger: result.ledger,
+          feeCharged: networkFee.stroops,
+          feeCapped: feeSelection.capped,
+          networkFee,
           explorerUrl: explorerUrl(result.hash || txHash),
         })
       } catch (err) {
         if (isDefinitiveRejection(err)) {
+          const rejectedFee = err?.response?.data?.extras?.fee_charged ?? null
           lastFailure = outcomeOf(base, {
             success: false,
             outcome: 'rejected',
@@ -171,6 +264,21 @@ export function createPaymentSender({
             error: err.message,
             resultCodes: resultCodesOf(err),
             txHash,
+            networkFee:
+              rejectedFee !== null
+                ? normalizeNetworkFee({
+                    feeCharged: rejectedFee,
+                    maxFee: feeSelection.feeStroops,
+                    payer: 'orchestrator',
+                    source: 'horizon_rejection',
+                  })
+                : normalizeNetworkFee({
+                    status: NETWORK_FEE_STATUSES.UNKNOWN,
+                    maxFee: feeSelection.feeStroops,
+                    payer: 'orchestrator',
+                    source: 'horizon_rejection',
+                    reason: 'rejected_fee_not_reported',
+                  }),
           })
           // A stale sequence is the one rejection a fresh load can fix.
           if (isBadSequence(err) && attempt < maxAttempts) continue
@@ -178,15 +286,33 @@ export function createPaymentSender({
         }
 
         // No definitive answer: it may have been applied.
-        const record = { hash: txHash, expiresAt }
+        const record = { hash: txHash, expiresAt, maxFeeStroops: feeSelection.feeStroops }
         const resolved = await resolve(record)
         if (resolved.state === 'confirmed') {
+          const networkFee =
+            resolved.feeCharged !== null && resolved.feeCharged !== undefined
+              ? normalizeNetworkFee({
+                  feeCharged: resolved.feeCharged,
+                  maxFee: feeSelection.feeStroops,
+                  payer: 'orchestrator',
+                  source: 'horizon_lookup',
+                })
+              : normalizeNetworkFee({
+                  status: NETWORK_FEE_STATUSES.UNKNOWN,
+                  maxFee: feeSelection.feeStroops,
+                  payer: 'orchestrator',
+                  source: 'horizon_lookup',
+                  reason: 'ledger_fee_not_reported',
+                })
           return outcomeOf(base, {
             success: true,
             outcome: 'confirmed',
             reconciled: true,
             txHash,
             ledger: resolved.ledger,
+            feeCharged: networkFee.stroops,
+            feeCapped: feeSelection.capped,
+            networkFee,
             explorerUrl: explorerUrl(txHash),
           })
         }
@@ -198,6 +324,13 @@ export function createPaymentSender({
             errorType: 'SUBMISSION_UNCERTAIN',
             error: err.message,
             txHash,
+            networkFee: normalizeNetworkFee({
+              status: NETWORK_FEE_STATUSES.PENDING,
+              maxFee: feeSelection.feeStroops,
+              payer: 'orchestrator',
+              source: 'submission_pending',
+              reason: 'submission_uncertain',
+            }),
           })
         }
         // Known not to have been applied: a retry cannot double-pay.
@@ -207,14 +340,27 @@ export function createPaymentSender({
           errorType: 'SUBMISSION_FAILED',
           error: err.message,
           txHash,
+          networkFee: normalizeNetworkFee({
+            status: NETWORK_FEE_STATUSES.NOT_APPLICABLE,
+            maxFee: feeSelection.feeStroops,
+            payer: 'orchestrator',
+            source: 'not_applied',
+            reason: 'transaction_not_applied',
+          }),
         })
       }
     }
     return lastFailure
   }
 
-  /** Same signature and `{success, txHash, ...}` shape as the old `sendPayment`. */
-  async function sendPayment(senderSecret, recipientPublic, amount, memo = '') {
+  /** Same signature and `{success, txHash, ...}` shape as the old `sendPayment`, with optional fee options. */
+  async function sendPayment(
+    senderSecret,
+    recipientPublic,
+    amount,
+    memo = '',
+    paymentOptions = {}
+  ) {
     let senderKeypair
     try {
       senderKeypair = Keypair.fromSecret(senderSecret)
@@ -223,7 +369,7 @@ export function createPaymentSender({
     }
     try {
       return await coordinator.run(senderKeypair.publicKey(), ({ waitedMs }) =>
-        attemptPayments(senderKeypair, recipientPublic, amount, memo, waitedMs)
+        attemptPayments(senderKeypair, recipientPublic, amount, memo, waitedMs, paymentOptions)
       )
     } catch (err) {
       if (err instanceof SubmissionQueueError) {

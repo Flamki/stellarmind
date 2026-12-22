@@ -1235,6 +1235,21 @@
         font-weight: 600;
       }
 
+      .tx-fee {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 11px;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .tx-fee-pending {
+        color: var(--amber);
+      }
+
+      .tx-fee-unknown {
+        color: var(--text-muted);
+      }
+
       .tx-memo {
         font-size: 10.5px;
         color: var(--text-muted);
@@ -1709,6 +1724,7 @@
                     <th>Hash</th>
                     <th>Type</th>
                     <th>Amount</th>
+                    <th>Network Fee</th>
                     <th>Memo</th>
                     <th>Time</th>
                   </tr>
@@ -1716,7 +1732,7 @@
                 <tbody id="tx-body">
                   <tr>
                     <td
-                      colspan="5"
+                      colspan="6"
                       style="text-align: center; padding: 32px; color: var(--text-muted)"
                     >
                       Loading transactions...
@@ -2386,7 +2402,7 @@
         if (!isLoadMore) {
           txCursor = null
           document.getElementById('tx-body').innerHTML =
-            '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">Loading transactions...</td></tr>'
+            '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted);">Loading transactions...</td></tr>'
           document.getElementById('btn-load-more').style.display = 'none'
         }
 
@@ -2398,7 +2414,7 @@
           if (!data.success) {
             if (!isLoadMore) {
               document.getElementById('tx-body').innerHTML =
-                `<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--red);">${TxRender.escapeHtml(data.message || 'Failed to load transactions.')}</td></tr>`
+                `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--red);">${TxRender.escapeHtml(data.message || 'Failed to load transactions.')}</td></tr>`
               document.getElementById('tx-cnt').textContent = '0'
               document.getElementById('tx-total').textContent = '0 Transactions'
             }
@@ -2411,7 +2427,7 @@
             document.getElementById('tx-total').textContent = `${txs.length} Transactions`
             if (!txs.length) {
               document.getElementById('tx-body').innerHTML =
-                '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">No transactions yet. Run the orchestrator first!</td></tr>'
+                '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted);">No transactions yet. Run the orchestrator first!</td></tr>'
               return
             }
             document.getElementById('tx-body').innerHTML = ''
@@ -2437,7 +2453,7 @@
         } catch (err) {
           if (!isLoadMore) {
             document.getElementById('tx-body').innerHTML =
-              '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">Failed to load transactions.</td></tr>'
+              '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted);">Failed to load transactions.</td></tr>'
           }
           console.error(err)
         }
@@ -2663,6 +2679,11 @@
         return 'unsettled'
       }
 
+      function formatNetworkFeeSummary(summary) {
+        if (!summary || typeof summary !== 'object') return null
+        return summary.summary || null
+      }
+
       function showResult(r) {
         const p = document.getElementById('result-panel')
         const out = document.getElementById('result-out')
@@ -2699,6 +2720,7 @@
         <div class="chip">Agents: <span class="v">${r.agentsUsed || 0}</span></div>
         <div class="chip">Quoted: <span class="v">${r.quotedTotal || r.totalSpent || '0'} USDC</span></div>
         <div class="chip">Settled: <span class="v">${formatAssetTotals(r.settledTotals)}</span></div>
+        ${r.networkFeeSummary ? `<div class="chip">Network Fees: <span class="v">${formatNetworkFeeSummary(r.networkFeeSummary)}</span></div>` : ''}
         <div class="chip">TXs: <span class="v">${r.txCount || 0}</span></div>
         <div class="chip">Protocol: <span class="v">${r.paymentProtocol || 'stellar'}</span></div>
         <div class="chip">Time: <span class="v">${r.elapsed || '-'}</span></div>

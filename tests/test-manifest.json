@@ -10,6 +10,7 @@
     "tests/eval-suite.test.js",
     "tests/idempotency.test.js",
     "tests/model-provenance.test.js",
+    "tests/network-fee-reporting.test.js",
     "tests/network-profile.test.js",
     "tests/plan-preview-confirm.test.js",
     "tests/response-normalization.test.js",

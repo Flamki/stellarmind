@@ -2,6 +2,7 @@ import dotenv from 'dotenv'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { resolveNetworkProfile } from './stellar/network.js'
+import { resolveDirectFeePolicy } from './stellar/network-fee.js'
 
 dotenv.config({
   path: fileURLToPath(new URL('../.env', import.meta.url)),
@@ -28,6 +29,11 @@ const networkProfile = resolveNetworkProfile({
   horizonUrl: process.env.STELLAR_HORIZON_URL,
   rpcUrl: process.env.STELLAR_RPC_URL,
   explorerUrl: process.env.STELLAR_EXPLORER_URL,
+})
+
+const directTransferFee = resolveDirectFeePolicy({
+  baseFeeStroops: process.env.STELLAR_DIRECT_BASE_FEE_STROOPS,
+  maxFeeStroops: process.env.STELLAR_DIRECT_MAX_FEE_STROOPS,
 })
 
 export const config = {
@@ -110,6 +116,9 @@ export const config = {
     maxWaitMs: Math.max(0, toNumberOr(process.env.SUBMISSION_MAX_WAIT_MS, 60000)),
     maxAttempts: Math.max(1, toNumberOr(process.env.SUBMISSION_MAX_ATTEMPTS, 2)),
   },
+
+  // Bounded fee policy for direct Stellar transfers (units: stroops; 1 XLM = 10,000,000 stroops).
+  directTransferFee,
 
   // Orchestrator wallet readiness (settlement asset funded?): how long an answer stays fresh
   // and the upper bound on one balance lookup.

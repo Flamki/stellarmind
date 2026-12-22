@@ -79,7 +79,7 @@ async function loadTxPage() {
     if (!data.success) {
       const errorHtml = `
         <tr>
-          <td colspan="5" style="text-align:center;padding:32px;">
+          <td colspan="6" style="text-align:center;padding:32px;">
             <div style="color:var(--red);margin-bottom:12px;font-size:16px;">
               ${getTransactionErrorIcon(data.errorType)} ${data.message || 'Failed to load transactions'}
             </div>
@@ -115,7 +115,7 @@ async function loadTxPage() {
 
     if (!txs.length) {
       document.getElementById('tx-body').innerHTML =
-        '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">✅ No transactions yet. This account is empty but valid.</td></tr>'
+        '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted);">✅ No transactions yet. This account is empty but valid.</td></tr>'
       return
     }
 
@@ -131,7 +131,7 @@ async function loadTxPage() {
     console.error('Failed to load transactions:', err)
     document.getElementById('tx-body').innerHTML = `
       <tr>
-        <td colspan="5" style="text-align:center;padding:32px;">
+        <td colspan="6" style="text-align:center;padding:32px;">
           <div style="color:var(--red);margin-bottom:12px;">
             🌐 Network error: ${err.message}
           </div>
