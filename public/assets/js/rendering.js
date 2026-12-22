@@ -322,6 +322,7 @@ async function openRunDetail(runId) {
   const content = document.getElementById('history-detail-content')
   const errorEl = document.getElementById('history-detail-error')
 
+  modal.dataset.runId = runId
   modal.style.display = 'flex'
   loading.style.display = 'block'
   content.style.display = 'none'
@@ -334,10 +335,12 @@ async function openRunDetail(runId) {
       throw new Error(d.error || `Failed to load run ${runId}`)
     }
     const run = await res.json()
+    if (modal.dataset.runId !== runId) return // another run was opened meanwhile
     loading.style.display = 'none'
     content.style.display = 'block'
     renderRunDetail(run)
   } catch (err) {
+    if (modal.dataset.runId !== runId) return
     loading.style.display = 'none'
     errorEl.style.display = 'block'
     errorEl.innerHTML = `<p style="color: var(--red);">Error: ${escapeHtml(err.message)}</p>`
@@ -345,8 +348,13 @@ async function openRunDetail(runId) {
 }
 
 function closeRunDetail() {
+  showPage('history')
+}
+
+function hideRunDetail() {
   const modal = document.getElementById('history-detail-modal')
   modal.style.display = 'none'
+  delete modal.dataset.runId
 }
 
 function renderRunDetail(run) {

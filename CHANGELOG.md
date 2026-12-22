@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `failed`, `skipped`) and a separate `paymentStatus`, and runs report `outcome` (`completed`,
   `partial`, `failed`) with `stepCounts` in the API, SSE events, and run history. The dashboard
   labels partial and failed runs as such.
+- Dashboard deep links (#172): the URL hash names the page (`/#transactions`) or the open run
+  (`/#history/<runId>`), so copied links, refresh and browser back/forward restore it. Unknown
+  routes open the orchestrator. The Run History page now loads its runs and details, which the
+  served page never did. `npm run test:browser` covers this in Chromium.
 - Complete transaction operations with explicit paging (#159): transactions in
   `GET /api/wallet/transactions` now report `operationsComplete`, the true `operationCount`, a
   `summary` (`kind`, `types`, `assets`, `direction`, `successful`) and per-operation `paging_token`

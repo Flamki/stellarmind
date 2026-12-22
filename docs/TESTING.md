@@ -42,6 +42,7 @@ automatically.
 - Demo scripts (`npm run demo`)
 - Load tests (`tests/load/load-test.js`)
 - Smoke tests with real server startup (`npm run smoke`)
+- Dashboard navigation in Chromium (`npm run test:browser`, after `npx playwright install chromium`)
 
 **Command:** Run individually as needed
 
