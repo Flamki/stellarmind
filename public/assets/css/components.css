@@ -194,9 +194,39 @@ input[type='range']::-webkit-slider-thumb {
 
 .wc-bal {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--cyan);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+}
+
+.wc-bal-line {
+  display: block;
+  line-height: 1.3;
+}
+
+.wc-bal-secondary {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wc-bal-missing {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber, #f59e0b);
+}
+
+.wc-bal-zero {
+  color: var(--text-muted);
+}
+
+.wc-bal-error {
+  color: var(--red);
+  font-size: 12px;
 }
 
 .wc-addr {

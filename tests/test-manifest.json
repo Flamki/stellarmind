@@ -26,6 +26,7 @@
     "tests/submission-coordinator.test.js",
     "tests/transaction-operations.test.js",
     "tests/wallet-availability.test.js",
+    "tests/wallet-display.test.js",
     "tests/wallet-readiness.test.js",
     "tests/payment-attempts.test.js",
     "tests/payment-reconciliation.test.js",

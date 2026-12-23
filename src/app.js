@@ -310,8 +310,16 @@ export function createApp(dependencies = {}) {
         }
       }
 
+      const settlementAsset = config.networkProfile?.usdc
+        ? { code: config.networkProfile.usdc.code, issuer: config.networkProfile.usdc.issuer }
+        : {
+            code: 'USDC',
+            issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+          }
+
       const response = {
         wallets,
+        settlementAsset,
         timestamp: new Date().toISOString(),
         correlationId: req.requestId,
       }
