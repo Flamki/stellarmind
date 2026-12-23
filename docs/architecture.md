@@ -258,15 +258,15 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    │
    │ 1. PLAN
    │      Claude Haiku decomposes the task into 2–3 subtasks
-   │      → [{ agentId, input, cost }, ...]
+   │      → [{ stepId, agentId, input, dependsOn, onDependencyFailure }, ...]
    │      └─ on parse/API failure: deterministic, budget-aware fallback plan
    │
    │ 2. EXECUTE  (for each subtask, in order)
    │      ┌──────────────────────────────────────────────────────────────┐
    │      │ budget guard:  if totalSpent + cost > budget → skip            │
    │      │                (emit budget_limit; record skipped + reason)    │
-   │      │ context relay: feed the previous agent's output as context     │
-   │      │                into the next agent's input                     │
+   │      │ context relay: assemble declared `dependsOn` outputs as        │
+   │      │                bounded context in the next agent's input       │
    │      │ pay + run:     callAgentViaX402(agent, input)                  │
    │      │                  ├─ x402 paid call  → /api/premium/* (Payment Flow) │
    │      │                  └─ fallback        → direct XLM payment       │
@@ -280,6 +280,32 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    ▼
 JSON response  +  orchestrator_complete (SSE)
 ```
+
+### Explicit dependency context (#147)
+
+Each plan step carries a stable `stepId` (generated as `step-<index>` when omitted).
+
+- `dependsOn` lists earlier step IDs whose outputs feed this step's context, in declared order.
+  Unknown, forward, self, and cyclic references are rejected before execution with
+  `PLAN_VALIDATION_FAILED` (HTTP 400). Omitting `dependsOn` keeps the previous sequential relay by
+  depending on the immediately preceding step.
+- Context assembly is deterministic (`src/agents/dependency-context.js`): each dependency output is
+  rendered as a named section in declared order, deduplicated.
+- **Size budget.** `CONTEXT_CHAR_BUDGET = 3000` characters per step. `CONTEXT_NOTICE_RESERVE = 240`
+  characters (capped at 40% for smaller budgets) is reserved for an explicit notice. The remainder
+  is shared evenly across the dependencies in declared order; unused share rolls forward to later
+  sections.
+- **Omitted / truncated signals.** Missing or over-budget outputs are listed as `omitted`, over-long
+  outputs as `truncated`, and failures as `failed`. The assembled text ends with a
+  `[dependency budget N chars: ...]` notice, and `agent_call`, `agent_response`, and `results[]`
+  carry the structured `dependencyContext` metadata (`budget`, `used`, `dependsOn`, `included`,
+  `omitted`, `truncated`, `failed`, `hasSignals`). When any signal is present, a
+  `dependency_context_notice` SSE event is emitted.
+- **Failure policy.** `onDependencyFailure` is `'skip'` (default) or `'continue'`, applied before
+  any agent or payment call. `skip` records a skipped step (`dependency_skip` event) without
+  charging. `continue` runs the step with an explicit placeholder for the failed dependency in the
+  notice. Failed or skipped outputs are never included as context, so error text cannot leak into
+  later steps. Execution stays sequential in this increment.
 
 ### Agent Catalog
 

@@ -71,7 +71,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
       - name: Validate test manifest
         run: npm run test:validate-manifest
 
