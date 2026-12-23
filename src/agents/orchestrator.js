@@ -4,6 +4,12 @@ import { AGENTS, getAgentById } from './registry.js'
 import { validatePlan } from './plan-validator.js'
 import { selectFallbackSubtasks } from './fallback-plan.js'
 import {
+  CONTEXT_CHAR_BUDGET,
+  assembleDependencyContext,
+  classifyStepOutcome,
+  failedDependenciesFor,
+} from './dependency-context.js'
+import {
   runResearch,
   runSummary,
   runAnalysis,
@@ -158,6 +164,29 @@ function summarizeError(err) {
 
 function buildExplorerUrl(txHash) {
   return txHash ? `${EXPLORER_BASE_URL}${txHash}` : null
+}
+
+function planValidationError(validation) {
+  const err = new Error(`plan_validation_failed:${validation.reason}`)
+  err.code = 'PLAN_VALIDATION_FAILED'
+  err.status = 400
+  err.reason = validation.reason
+  return err
+}
+
+/** Wrap a step's declared dependency outputs into the agent's input. */
+function buildStepInput(agentId, stepInput, contextText) {
+  if (!contextText) return stepInput
+  if (agentId === 'summary-bot') {
+    return `Summarize the following findings related to "${stepInput}":\n\n${contextText}`
+  }
+  if (agentId === 'analyst-bot') {
+    return `Analyze this topic: "${stepInput}"\n\nContext:\n${contextText}`
+  }
+  if (agentId === 'code-bot') {
+    return `Action: "${stepInput}"\n\nContext:\n${contextText}`
+  }
+  return `${stepInput}\n\nContext:\n${contextText}`
 }
 
 async function parseResponseBody(response) {
@@ -789,6 +818,10 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   let accumulatedContext = ''
   // Failed output stays out of later prompts unless the caller opts in (#134).
   const failedOutputPolicy = context.failedOutputPolicy || DEFAULT_FAILED_OUTPUT_POLICY
+  // Structured outcomes keyed by stepId. Dependent steps read explicit
+  // `dependsOn` references from this map instead of a single overwritten
+  // `accumulatedContext` string (#147).
+  const outputsByStepId = new Map()
 
   const readiness = await currentWalletReadiness()
 
@@ -813,7 +846,11 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
     await new Promise((resolve) => setTimeout(resolve, context.initialDelayMs))
   }
   if (context.plan) {
-    plan = context.plan
+    // Caller-supplied plans go through the exact same validation (including
+    // unknown/forward/cyclic dependency checks) before any step executes.
+    const validation = validatePlan(context.plan)
+    if (!validation.valid) throw planValidationError(validation)
+    plan = validation.plan
     planningUsageEntry = recordUsageEntry('planning', null, null)
   } else {
     try {
@@ -838,9 +875,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 {
   "plan": "brief description of your approach",
   "subtasks": [
-    {"agentId": "agent-id-here", "input": "what to send to the agent", "cost": "0.01"}
+    {"stepId": "step-0", "agentId": "agent-id-here", "input": "what to send to the agent", "dependsOn": [], "onDependencyFailure": "skip"}
   ]
-}`,
+}
+
+Each step gets a unique "stepId" (e.g. "step-0", "step-1"). "dependsOn" lists ONLY earlier step IDs whose outputs that step needs (e.g. ["step-0", "step-1"]); omit it to use the immediately preceding step. Use "onDependencyFailure": "skip" (default) or "continue" to declare what happens when a dependency fails. Never reference future or unknown step IDs.`,
             },
           ],
         },
@@ -874,10 +913,13 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
       const validated = validatePlan(plan)
       if (!validated.valid) {
-        throw new Error(`plan_validation_failed:${validated.reason}`)
+        throw planValidationError(validated)
       }
       plan = validated.plan
     } catch (err) {
+      // A parsed plan with invalid dependency references is rejected outright
+      // before any step runs; only provider/parse failures use the fallback.
+      if (err.code === 'PLAN_VALIDATION_FAILED') throw err
       logger.warn('orchestrator_planning_fallback', {
         correlationId: context.correlationId,
         code: err.code || null,
@@ -895,14 +937,14 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       }
       const subtasks = selectFallbackSubtasks(task, exactBudget)
 
-      subtasks.forEach((s, i) => {
-        s.stepId = `step-${i}`
-      })
-
-      plan = {
+      const fallback = {
         plan: `Multi-agent workflow: ${subtasks.map((s) => s.agentId).join(' -> ')} (${subtasks.length} agents, ${budget} USDC budget)`,
         subtasks,
       }
+      const validatedFallback = validatePlan(fallback)
+      plan = validatedFallback.valid
+        ? validatedFallback.plan
+        : { plan: fallback.plan, subtasks: [] }
     }
   }
 
@@ -912,6 +954,12 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     type: 'orchestrator_plan',
     plan: plan.plan,
     subtaskCount: plan.subtasks?.length || 0,
+    steps: (plan.subtasks || []).map((s) => ({
+      stepId: s.stepId,
+      agentId: s.agentId,
+      dependsOn: s.dependsOn,
+      onDependencyFailure: s.onDependencyFailure,
+    })),
     timestamp: new Date().toISOString(),
   })
 
@@ -922,16 +970,92 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       throw abortErr
     }
 
+    const dependsOn = subtask.dependsOn || []
+    const onDependencyFailure = subtask.onDependencyFailure || 'skip'
+    const implicitDependencies = subtask.implicitDependencies === true
+    // Implicit sequential steps keep the #134 relay: the last successful
+    // output is reused and a failed step never skips the next one. Explicit
+    // `dependsOn` references use the #147 dependency contract below.
+    const failedDeps = implicitDependencies
+      ? []
+      : failedDependenciesFor(dependsOn, outputsByStepId)
+    const dependencyContext = implicitDependencies
+      ? {
+          text: accumulatedContext,
+          meta: {
+            budget: CONTEXT_CHAR_BUDGET,
+            used: accumulatedContext.length,
+            dependsOn,
+            included: [],
+            omitted: [],
+            truncated: [],
+            failed: [],
+            hasSignals: false,
+          },
+        }
+      : assembleDependencyContext({ dependsOn, outputsByStepId })
+
     const agent = getAgentById(subtask.agentId)
     if (!agent) {
-      results.push({
+      const missing = {
         agentId: subtask.agentId,
         stepId: subtask.stepId,
+        status: 'failed',
         executionStatus: 'failed',
         paymentStatus: 'not_attempted',
         output: null,
         error: stepError('AGENT_NOT_FOUND', 'Agent not found'),
+        dependsOn,
+        onDependencyFailure,
+        dependencyContext: dependencyContext.meta,
+      }
+      results.push(missing)
+      outputsByStepId.set(subtask.stepId, missing)
+      continue
+    }
+
+    if (dependencyContext.meta.hasSignals) {
+      broadcastFn?.({
+        type: 'dependency_context_notice',
+        stepId: subtask.stepId,
+        agentId: agent.id,
+        ...dependencyContext.meta,
+        timestamp: new Date().toISOString(),
       })
+    }
+
+    // Explicit failure policy before any agent or payment call (#147).
+    // 'skip' (default) records a structured skipped outcome and never charges;
+    // 'continue' runs the step with a notice that excludes failed output.
+    if (failedDeps.length > 0 && onDependencyFailure === 'skip') {
+      const failedSummary = failedDeps.map((d) => `${d.stepId}: ${d.status}`).join(', ')
+      const reason = `Dependency failure: ${failedSummary}; policy: skip`
+      broadcastFn?.({
+        type: 'dependency_skip',
+        stepId: subtask.stepId,
+        agentId: agent.id,
+        agent: agent.name,
+        dependsOn,
+        failedDependencies: failedDeps,
+        reason,
+        timestamp: new Date().toISOString(),
+      })
+      const skipped = {
+        agentId: agent.id,
+        stepId: subtask.stepId,
+        status: 'skipped',
+        executionStatus: 'skipped',
+        paymentStatus: 'not_attempted',
+        skipped: true,
+        output: null,
+        reason,
+        dependsOn,
+        onDependencyFailure,
+        dependencyContext: dependencyContext.meta,
+        failedDependencies: failedDeps,
+      }
+      results.push(skipped)
+      outputsByStepId.set(subtask.stepId, skipped)
       continue
     }
 
@@ -945,28 +1069,30 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         paymentStatus: 'not_attempted',
         timestamp: new Date().toISOString(),
       })
-      results.push({
+      const skipped = {
         ...buildSkipResult(agent, exactBudget, totalSpent),
         stepId: subtask.stepId,
         agentName: agent.name,
-      })
+        status: 'skipped',
+        dependsOn,
+        onDependencyFailure,
+        dependencyContext: dependencyContext.meta,
+      }
+      results.push(skipped)
+      outputsByStepId.set(subtask.stepId, skipped)
       continue
     }
 
-    let activeInput = subtask.input
-    if (accumulatedContext) {
-      if (agent.id === 'summary-bot')
-        activeInput = `Summarize the following findings related to "${subtask.input}":\n\n${accumulatedContext.substring(0, 3000)}`
-      else if (agent.id === 'analyst-bot')
-        activeInput = `Analyze this topic: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
-      else if (agent.id === 'code-bot')
-        activeInput = `Action: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
-    }
+    const activeInput = buildStepInput(agent.id, subtask.input, dependencyContext.text)
 
     broadcastFn?.({
       type: 'agent_call',
       agent: agent.name,
       agentId: agent.id,
+      stepId: subtask.stepId,
+      dependsOn,
+      onDependencyFailure,
+      dependencyContext: dependencyContext.meta,
       input: activeInput.substring(0, 100) + (activeInput.length > 100 ? '...' : ''),
       // `cost` is the quote the run reserved for this step, in the registry's
       // currency. The settled asset/amount are reported on agent_response and
@@ -1026,9 +1152,19 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       })
     }
 
+    const stepOutcome = classifyStepOutcome({
+      executionStatus: agentResponse.executionStatus,
+      output: agentResponse.result,
+      provenance: agentResponse.provenance,
+    })
+
     const agentResult = {
       agentId: agent.id,
       stepId: subtask.stepId,
+      status: stepOutcome,
+      dependsOn,
+      onDependencyFailure,
+      dependencyContext: dependencyContext.meta,
       agentName: agent.name,
       model: agent.model,
       input: subtask.input,
@@ -1076,6 +1212,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     }
 
     results.push(agentResult)
+    outputsByStepId.set(subtask.stepId, agentResult)
     accumulatedContext = nextStepContext(accumulatedContext, agentResult, failedOutputPolicy)
     payments.push(agentResponse)
 
@@ -1083,6 +1220,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       type: 'agent_response',
       agent: agent.name,
       agentId: agent.id,
+      stepId: subtask.stepId,
+      status: stepOutcome,
+      dependsOn,
+      onDependencyFailure,
+      dependencyContext: dependencyContext.meta,
       resultPreview:
         typeof agentResponse.result === 'string' ? agentResponse.result.substring(0, 150) : '',
       executionStatus: agentResponse.executionStatus,
@@ -1273,7 +1415,11 @@ export async function previewOrchestration(task, budget, broadcastFn, context = 
   }
 
   if (context.plan) {
-    plan = context.plan
+    // Caller-supplied plans go through the exact same validation (including
+    // unknown/forward/cyclic dependency checks) before any step executes.
+    const validation = validatePlan(context.plan)
+    if (!validation.valid) throw planValidationError(validation)
+    plan = validation.plan
     planningUsageEntry = recordUsageEntry('planning', null, null)
   } else {
     try {
@@ -1298,9 +1444,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 {
   "plan": "brief description of your approach",
   "subtasks": [
-    {"agentId": "agent-id-here", "input": "what to send to the agent", "cost": "0.01"}
+    {"stepId": "step-0", "agentId": "agent-id-here", "input": "what to send to the agent", "dependsOn": [], "onDependencyFailure": "skip"}
   ]
-}`,
+}
+
+Each step gets a unique "stepId" (e.g. "step-0", "step-1"). "dependsOn" lists ONLY earlier step IDs whose outputs that step needs (e.g. ["step-0", "step-1"]); omit it to use the immediately preceding step. Use "onDependencyFailure": "skip" (default) or "continue" to declare what happens when a dependency fails. Never reference future or unknown step IDs.`,
             },
           ],
         },
@@ -1328,7 +1476,14 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       )
 
       plan = parsePlanResponse(planResponse)
+
+      const validated = validatePlan(plan)
+      if (!validated.valid) {
+        throw planValidationError(validated)
+      }
+      plan = validated.plan
     } catch (err) {
+      if (err.code === 'PLAN_VALIDATION_FAILED') throw err
       logger.warn('orchestrator_preview_planning_fallback', {
         correlationId: context.correlationId,
         code: err.code || null,
@@ -1343,10 +1498,14 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       }
       const subtasks = selectFallbackSubtasks(task, exactBudget)
 
-      plan = {
+      const fallback = {
         plan: `Multi-agent workflow: ${subtasks.map((s) => s.agentId).join(' → ')} (${subtasks.length} agents, ${budget} USDC budget)`,
         subtasks,
       }
+      const validatedFallback = validatePlan(fallback)
+      plan = validatedFallback.valid
+        ? validatedFallback.plan
+        : { plan: fallback.plan, subtasks: [] }
     }
   }
 
@@ -1365,12 +1524,18 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     pricesAtPreview[agent.id] = agent.price
 
     steps.push({
+      stepId: subtask.stepId,
       agentId: agent.id,
       agentName: agent.name,
       model: agent.model,
       input: subtask.input,
+      dependsOn: subtask.dependsOn || [],
+      dependencies: subtask.dependsOn || [],
+      onDependencyFailure: subtask.onDependencyFailure || 'skip',
       quote: formatAmount(cost),
       quoteExact: cost.toJSON(),
+      quotedCost: formatAmount(cost),
+      quotedAsset: agent.currency || 'USDC',
       currency: agent.currency || 'USDC',
     })
   }
