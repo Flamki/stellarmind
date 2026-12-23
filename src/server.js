@@ -68,6 +68,7 @@ const isMainModule =
 if (isMainModule) {
   const PORT = config.port
   const server = app.listen(PORT, () => {
+    console.log(`Server listening on http://localhost:${server.address().port}`)
     console.log(`
 ╔══════════════════════════════════════════════════╗
 ║         🧠 StellarMind — AI Agent Marketplace     ║

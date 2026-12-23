@@ -29,6 +29,7 @@
     "tests/payment-attempts.test.js",
     "tests/payment-reconciliation.test.js",
     "tests/plan-validator.test.js",
+    "tests/dependency-context.test.js",
     "tests/pricing.integration.test.js",
     "tests/pricing.validator.test.js",
     "tests/run-history-recovery.test.js",
@@ -37,7 +38,8 @@
     "tests/security.integration.test.js",
     "tests/sse-heartbeat.test.js",
     "tests/docker-run-history.test.js",
-    "tests/test-discovery.test.js"
+    "tests/test-discovery.test.js",
+    "tests/windows-compatibility.test.js"
   ],
   "validation": ["tests/api.validation.test.js"],
   "optin": ["src/demo.js", "tests/load/load-test.js", "tests/smoke.test.js"],
