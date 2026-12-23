@@ -168,6 +168,12 @@ export function createApp(dependencies = {}) {
   })
 
   // Free Agent Endpoints (for internal orchestrator use)
+  // The reported cost is the agent's catalog price, read from the registry.
+  const costLabel = (agentId) => {
+    const agent = getAgentById(agentId)
+    return `${agent.price} ${agent.currency}`
+  }
+
   app.get('/api/research', async (req, res, next) => {
     try {
       const topic = req.query.topic || 'AI payments'
@@ -177,7 +183,7 @@ export function createApp(dependencies = {}) {
         topic,
         result,
         model: MODEL_LABELS.research,
-        cost: '0.01 USDC',
+        cost: costLabel('research-bot'),
       })
     } catch (err) {
       next(err)
@@ -188,7 +194,12 @@ export function createApp(dependencies = {}) {
     try {
       const text = req.query.text || ''
       const result = await runSummary(text)
-      res.json({ agent: 'summary-bot', result, model: MODEL_LABELS.summary, cost: '0.01 USDC' })
+      res.json({
+        agent: 'summary-bot',
+        result,
+        model: MODEL_LABELS.summary,
+        cost: costLabel('summary-bot'),
+      })
     } catch (err) {
       next(err)
     }
@@ -203,7 +214,7 @@ export function createApp(dependencies = {}) {
         topic,
         result,
         model: MODEL_LABELS.analysis,
-        cost: '0.05 USDC',
+        cost: costLabel('analyst-bot'),
       })
     } catch (err) {
       next(err)
@@ -214,7 +225,12 @@ export function createApp(dependencies = {}) {
     try {
       const prompt = req.query.prompt || ''
       const result = await runCode(prompt)
-      res.json({ agent: 'code-bot', result, model: MODEL_LABELS.code, cost: '0.03 USDC' })
+      res.json({
+        agent: 'code-bot',
+        result,
+        model: MODEL_LABELS.code,
+        cost: costLabel('code-bot'),
+      })
     } catch (err) {
       next(err)
     }

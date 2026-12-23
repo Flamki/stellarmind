@@ -30,6 +30,7 @@
     "tests/payment-attempts.test.js",
     "tests/payment-reconciliation.test.js",
     "tests/plan-validator.test.js",
+    "tests/agent-price-lookup.test.js",
     "tests/pricing.integration.test.js",
     "tests/pricing.validator.test.js",
     "tests/run-history-recovery.test.js",
