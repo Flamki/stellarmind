@@ -13,9 +13,14 @@ import {
   setApiKey,
   MODEL_LABELS,
 } from './agents/services.js'
-import { orchestrate, getX402WalletReadiness } from './agents/orchestrator.js'
+import {
+  orchestrate,
+  previewOrchestration,
+  executePlan,
+  getX402WalletReadiness,
+} from './agents/orchestrator.js'
 import { OrchestrationAdmissionQueue } from './agents/orchestration-queue.js'
-import { getBalance, getTransactions, getTransactionOperations } from './stellar/wallet.js'
+import * as defaultWallet from './stellar/wallet.js'
 import { requestId, requestLogger, errorHandler } from './middleware/errorHandler.js'
 import { apikeyLimiter } from './middleware/rateLimiter.js'
 import { logger } from './logger.js'
@@ -49,7 +54,27 @@ export function createApp(dependencies = {}) {
     paymentMiddleware,
     admissionQueue = new OrchestrationAdmissionQueue(config.orchestrationQueue),
     premiumServices = {},
+    wallet = {},
+    orchestration = {},
   } = dependencies
+
+  const offline = config.offline === true
+  const getBalance = wallet.getBalance || defaultWallet.getBalance
+  const getTransactions = wallet.getTransactions || defaultWallet.getTransactions
+  const getTransactionOperations =
+    wallet.getTransactionOperations || defaultWallet.getTransactionOperations
+  const readWalletReadiness =
+    wallet.readiness !== undefined
+      ? async () => ({ ...wallet.readiness, timestamp: new Date().toISOString() })
+      : getX402WalletReadiness
+  const researchService = premiumServices.runResearch || runResearch
+  const summaryService = premiumServices.runSummary || runSummary
+  const analysisService = premiumServices.runAnalysis || runAnalysis
+  const codeService = premiumServices.runCode || runCode
+  const freeOfflineFields = offline ? { offline: true, mode: 'offline', synthetic: true } : {}
+  const orchestrateFn = orchestration.orchestrate || orchestrate
+  const previewOrchestrationFn = orchestration.previewOrchestration || previewOrchestration
+  const executePlanFn = orchestration.executePlan || executePlan
 
   const app = express()
 
@@ -78,7 +103,7 @@ export function createApp(dependencies = {}) {
 
   function buildReadinessPayload() {
     const anthropicConfigured = !!config.anthropicApiKey
-    const x402Enabled = !!config.serverAddress
+    const x402Enabled = !offline && !!config.serverAddress
 
     const components = {
       app: {
@@ -87,19 +112,23 @@ export function createApp(dependencies = {}) {
       },
       anthropic: {
         configured: anthropicConfigured,
-        ready: anthropicConfigured,
-        description: anthropicConfigured
-          ? 'Anthropic API key is configured for Claude-powered agents'
-          : 'Missing Anthropic API key; demo fallback responses are available',
+        ready: offline ? true : anthropicConfigured,
+        description: offline
+          ? 'Offline demo mode: deterministic fixture responses; no model calls are made'
+          : anthropicConfigured
+            ? 'Anthropic API key is configured for Claude-powered agents'
+            : 'Missing Anthropic API key; demo fallback responses are available',
       },
       x402: {
         enabled: x402Enabled,
-        ready: !x402Enabled || (x402MiddlewareReady && !!config.facilitatorUrl),
-        description: x402Enabled
-          ? x402MiddlewareReady
-            ? 'x402 payment middleware initialized'
-            : 'x402 is enabled but middleware initialization failed'
-          : 'x402 paywall is disabled; premium endpoints are not protected by payments',
+        ready: offline || !x402Enabled || (x402MiddlewareReady && !!config.facilitatorUrl),
+        description: offline
+          ? 'Offline demo mode: payment receipts are synthetic and no live transactions are submitted'
+          : x402Enabled
+            ? x402MiddlewareReady
+              ? 'x402 payment middleware initialized'
+              : 'x402 is enabled but middleware initialization failed'
+            : 'x402 paywall is disabled; premium endpoints are not protected by payments',
       },
     }
 
@@ -107,6 +136,8 @@ export function createApp(dependencies = {}) {
     return {
       status: ready ? 'ready' : 'not_ready',
       ready,
+      mode: offline ? 'offline' : 'live',
+      offline,
       timestamp: new Date().toISOString(),
       components,
     }
@@ -159,6 +190,7 @@ export function createApp(dependencies = {}) {
   registerPremiumRoutes(app, {
     pricingConfig,
     broadcast: actualBroadcast,
+    offline,
     runResearch,
     runSummary,
     runAnalysis,
@@ -177,13 +209,14 @@ export function createApp(dependencies = {}) {
   app.get('/api/research', async (req, res, next) => {
     try {
       const topic = req.query.topic || 'AI payments'
-      const result = await runResearch(topic)
+      const result = await researchService(topic)
       res.json({
         agent: 'research-bot',
         topic,
         result,
         model: MODEL_LABELS.research,
         cost: costLabel('research-bot'),
+        ...freeOfflineFields,
       })
     } catch (err) {
       next(err)
@@ -193,12 +226,13 @@ export function createApp(dependencies = {}) {
   app.get('/api/summarize', async (req, res, next) => {
     try {
       const text = req.query.text || ''
-      const result = await runSummary(text)
+      const result = await summaryService(text)
       res.json({
         agent: 'summary-bot',
         result,
         model: MODEL_LABELS.summary,
         cost: costLabel('summary-bot'),
+        ...freeOfflineFields,
       })
     } catch (err) {
       next(err)
@@ -208,13 +242,14 @@ export function createApp(dependencies = {}) {
   app.get('/api/analyze', async (req, res, next) => {
     try {
       const topic = req.query.topic || ''
-      const result = await runAnalysis(topic)
+      const result = await analysisService(topic)
       res.json({
         agent: 'analyst-bot',
         topic,
         result,
         model: MODEL_LABELS.analysis,
         cost: costLabel('analyst-bot'),
+        ...freeOfflineFields,
       })
     } catch (err) {
       next(err)
@@ -224,12 +259,13 @@ export function createApp(dependencies = {}) {
   app.get('/api/code', async (req, res, next) => {
     try {
       const prompt = req.query.prompt || ''
-      const result = await runCode(prompt)
+      const result = await codeService(prompt)
       res.json({
         agent: 'code-bot',
         result,
         model: MODEL_LABELS.code,
         cost: costLabel('code-bot'),
+        ...freeOfflineFields,
       })
     } catch (err) {
       next(err)
@@ -239,7 +275,9 @@ export function createApp(dependencies = {}) {
   // Orchestrator Endpoint (sync + async modes)
   registerOrchestrationRoutes(app, {
     runHistoryStore,
-    orchestrate,
+    orchestrate: orchestrateFn,
+    previewOrchestration: previewOrchestrationFn,
+    executePlan: executePlanFn,
     broadcast: actualBroadcast,
     admissionQueue,
   })
@@ -312,6 +350,7 @@ export function createApp(dependencies = {}) {
 
       const response = {
         wallets,
+        ...(offline ? { offline: true, mode: 'offline', synthetic: true } : {}),
         timestamp: new Date().toISOString(),
         correlationId: req.requestId,
       }
@@ -333,8 +372,12 @@ export function createApp(dependencies = {}) {
   app.get('/api/wallet/readiness', async (req, res, next) => {
     try {
       const refresh = ['1', 'true'].includes(String(req.query.refresh).toLowerCase())
-      const readiness = await getX402WalletReadiness({ refresh })
-      res.json({ ...readiness, correlationId: req.requestId })
+      const readiness = await readWalletReadiness({ refresh })
+      res.json({
+        ...readiness,
+        ...(offline ? { offline: true, mode: 'offline', synthetic: true } : {}),
+        correlationId: req.requestId,
+      })
     } catch (err) {
       next(err)
     }
@@ -434,6 +477,7 @@ export function createApp(dependencies = {}) {
           transactions: result.transactions,
           address,
           count: result.transactions.length,
+          ...(offline ? { offline: true, mode: 'offline', synthetic: true } : {}),
           correlationId: req.requestId,
         })
       } else {
@@ -476,11 +520,21 @@ export function createApp(dependencies = {}) {
       version: '1.0.0',
       description: 'AI Agent Marketplace with x402 Micropayments on Stellar',
       status: 'online',
+      mode: offline ? 'offline' : 'live',
+      offline,
+      ...(offline
+        ? {
+            demoMode: 'offline',
+            syntheticReceipts: true,
+            notice:
+              'Offline demo mode: deterministic fixtures and synthetic payment receipts; no external requests or live transactions',
+          }
+        : {}),
       network: config.network,
-      facilitator: config.facilitatorUrl,
+      facilitator: offline ? null : config.facilitatorUrl,
       agents: AGENTS.length,
       x402: {
-        enabled: !!config.serverAddress,
+        enabled: !offline && !!config.serverAddress,
         middleware: '@x402/express (paymentMiddlewareFromConfig)',
         client: '@x402/fetch (wrapFetchWithPayment + ExactStellarScheme)',
         premiumEndpoints,
@@ -494,7 +548,7 @@ export function createApp(dependencies = {}) {
           : 'not configured',
         buyer: config.buyerAddress ? `${config.buyerAddress.slice(0, 8)}...` : 'not configured',
       },
-      claudeEnabled: !!config.anthropicApiKey,
+      claudeEnabled: !offline && !!config.anthropicApiKey,
       orchestrationQueue: {
         ...admissionQueue.getState(),
         multiReplicaCoordination: false,

@@ -133,11 +133,14 @@ function showResult(r) {
 
   out.textContent = `FINAL ANSWER\n${finalAnswer}${demoNotice}\n\nAGENT DETAILS${details}`
 
+  // Synthetic offline receipts are never linked to an explorer transaction.
   const txL = (r.payments || [])
-    .map(
-      (p) =>
-        `<a href="${p.explorerUrl}" target="_blank" class="fi-link">${p.txHash?.slice(0, 8)} &nearr;</a>`
-    )
+    .map((p) => {
+      if (p.synthetic || !p.explorerUrl) {
+        return `<span class="fi-link">${p.synthetic ? 'SYNTHETIC' : ''} ${p.txHash?.slice(0, 16) || ''}</span>`
+      }
+      return `<a href="${p.explorerUrl}" target="_blank" class="fi-link">${p.txHash?.slice(0, 8)} &nearr;</a>`
+    })
     .join(' ')
 
   ch.innerHTML = `
@@ -150,6 +153,7 @@ function showResult(r) {
     <div class="chip">Time: <span class="v">${r.elapsed || '-'}</span></div>
     ${r.budgetExhausted ? '<div class="chip" style="color:var(--amber)">Budget Used</div>' : ''}
     ${hasDemoResults ? '<div class="chip" style="color:var(--purple)">Demo Mode</div>' : ''}
+    ${r.offline ? '<div class="chip" style="color:var(--purple)">Offline · Synthetic Receipts</div>' : ''}
     ${txL ? `<div class="chip" style="flex-wrap:wrap;gap:4px;">Verify: ${txL}</div>` : ''}
   `
 
@@ -382,15 +386,20 @@ function renderRunDetail(run) {
     document.getElementById('detail-payments').innerHTML = payments
       .map((p) => {
         const hash = p.txHash || '—'
-        const url = p.explorerUrl || `https://stellar.expert/explorer/testnet/tx/${hash}`
         const settled =
           p.amount !== undefined && p.amount !== null
             ? `${p.amount} ${p.asset || ''}`.trim()
             : 'amount not recorded'
+        // A synthetic receipt has no explorer URL and must never render a link.
+        const receipt = p.synthetic
+          ? `<span class="fi-link">SYNTHETIC · ${escapeHtml(hash)} (${escapeHtml(p.receiptLabel || 'not an on-chain transaction')})</span>`
+          : p.explorerUrl
+            ? `<a href="${escapeHtml(p.explorerUrl)}" target="_blank" rel="noopener">${escapeHtml(hash.slice(0, 12))}...${escapeHtml(hash.slice(-8))}</a>`
+            : `<span>${escapeHtml(hash)}</span>`
         return `<div class="payment-item">
           <span>${escapeHtml(settled)}</span>
           <span>${escapeHtml(p.method || 'unknown')}</span>
-          <a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(hash.slice(0, 12))}...${escapeHtml(hash.slice(-8))}</a>
+          ${receipt}
         </div>`
       })
       .join('')

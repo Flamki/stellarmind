@@ -146,12 +146,13 @@ test('docs/repository-map.md uses port 3001', async () => {
 console.log('Health Check Endpoint')
 
 test('/healthz endpoint is implemented in server', async () => {
-  const server = await readRepoFile('src/server.js')
+  // Issue #127 moved route registration into the application factory.
+  const server = await readRepoFile('src/app.js')
   assert.ok(server.includes("app.get('/healthz'"), 'Server should implement GET /healthz')
 })
 
 test('/healthz returns required fields', async () => {
-  const server = await readRepoFile('src/server.js')
+  const server = await readRepoFile('src/app.js')
   const healthzSection = server.slice(
     server.indexOf("app.get('/healthz'"),
     server.indexOf("app.get('/healthz'") + 500

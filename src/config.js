@@ -31,6 +31,11 @@ const networkProfile = resolveNetworkProfile({
 })
 
 export const config = {
+  // Offline demo mode is opt-in (issue #155). When enabled, no live x402 client,
+  // wallet readiness probe, or model client is initialized.
+  offline:
+    String(process.env.DEMO_MODE || '').toLowerCase() === 'offline' ||
+    ['1', 'true', 'yes'].includes(String(process.env.OFFLINE_DEMO || '').toLowerCase()),
   port,
   internalBaseUrl,
   network: networkProfile.network,

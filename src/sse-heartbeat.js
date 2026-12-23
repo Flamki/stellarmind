@@ -122,10 +122,9 @@ export function safeBroadcast(clients, clientTracker, event) {
         error: err?.message?.substring(0, 80) || 'unknown',
         clientCount: clients.length,
       })
-      const shouldRemove = clientTracker ? clientTracker.markError(res) : true
-      if (shouldRemove) {
-        deadClients.push(res)
-      }
+      if (clientTracker) clientTracker.markError(res)
+      // A failed write means the connection is gone; evict it immediately.
+      deadClients.push(res)
     }
   }
 

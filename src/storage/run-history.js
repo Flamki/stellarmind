@@ -65,6 +65,11 @@ function toAuditEvent(event) {
     totalSpent: event.totalSpent || null,
     quotedTotal: event.quotedTotal || null,
     reason: event.reason || null,
+    // Offline demo mode and synthetic receipts (#155).
+    offline: event.offline === true ? true : null,
+    synthetic: event.synthetic === true ? true : null,
+    receiptId: event.receiptId || null,
+    receiptLabel: event.receiptLabel || null,
   }
 }
 
@@ -76,7 +81,8 @@ function toAuditEvent(event) {
 function resolveRunOutcome(run, results) {
   if (run.outcome) return run.outcome
   if (run.status === 'failed') return 'failed'
-  if (run.status === 'completed' && results.length > 0) return deriveRunOutcome(results)
+  if (run.status === 'completed' && Array.isArray(results) && results.length > 0)
+    return deriveRunOutcome(results)
   return null
 }
 
@@ -112,7 +118,13 @@ function normalizeRunRecord(run) {
   const normalized = {
     ...run,
     plan: run.plan ?? run.result?.plan ?? null,
-    results: Array.isArray(run.results) ? run.results : (outputFromRun ?? []),
+    results: Array.isArray(run.results)
+      ? run.results
+      : outputFromRun !== null
+        ? outputFromRun
+        : run.status === 'interrupted'
+          ? null
+          : [],
     output: outputFromRun ?? null,
     error: run.error ?? null,
     summary: run.summary ?? null,
@@ -255,6 +267,7 @@ export class InMemoryRunHistoryStore {
     if (!run || !attempt) return null
     run.paymentAttempts = upsertPaymentAttempt(run.paymentAttempts, attempt)
     run.pendingPaymentAttempts = selectPendingAttempts(run.paymentAttempts)
+    run.paymentAttemptSummary = summarizePaymentAttempts(run.paymentAttempts)
     run.updatedAt = new Date().toISOString()
     return attempt
   }
@@ -319,6 +332,13 @@ export class InMemoryRunHistoryStore {
         quotedAmount: payment.quotedAmount ?? null,
         quotedAsset: payment.quotedAsset ?? null,
         settlementPolicy: payment.settlement?.policy ?? null,
+        ...(payment.synthetic
+          ? {
+              synthetic: true,
+              receiptId: payment.receiptId || payment.txHash || null,
+              receiptLabel: payment.receiptLabel || null,
+            }
+          : {}),
       }))
 
     const completedOutput = Array.isArray(result.output)
@@ -355,6 +375,8 @@ export class InMemoryRunHistoryStore {
       x402PaymentCount: result.x402PaymentCount,
       xlmFallbackCount: result.xlmFallbackCount,
       unpaidCount: result.unpaidCount,
+      offlinePaymentCount: result.offlinePaymentCount || 0,
+      ...(result.offline ? { offline: true, mode: 'offline', syntheticReceipts: true } : {}),
       elapsed: result.elapsed,
     }
     run.plan = result.plan || null

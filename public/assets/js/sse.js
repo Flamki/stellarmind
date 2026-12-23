@@ -90,7 +90,7 @@ function addFeed(ev) {
     case 'payment':
       ic = '💸'
       cl = 'pay'
-      lb = `${ev.from} -> ${ev.to}`
+      lb = `${ev.from} -> ${ev.to}${ev.synthetic ? ' (SYNTHETIC OFFLINE RECEIPT)' : ''}`
       // The settled asset/amount, not the quoted price.
       sb = `${ev.amount} ${ev.asset || ev.currency} | ${ev.method || 'stellar'}`
       break

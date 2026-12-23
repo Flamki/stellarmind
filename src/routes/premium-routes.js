@@ -32,14 +32,23 @@ export function registerPremiumRoutes(app, deps = {}) {
     runCode,
     MODEL_LABELS,
     validate = validatePremiumQuery,
+    offline = false,
   } = deps
+
+  // Offline demo mode marks every premium response and event as offline.
+  const sendEvent = (event) =>
+    broadcast(offline ? { ...event, mode: 'offline', offline: true } : event)
+  const offlineFields = offline ? { offline: true, mode: 'offline', synthetic: true } : {}
+  // Services may return a plain string or `{ text, provenance }`.
+  const resultText = (raw) =>
+    typeof raw === 'string' ? raw : typeof raw?.text === 'string' ? raw.text : JSON.stringify(raw)
 
   app.get('/api/premium/research', validate, async (req, res, next) => {
     try {
       const topic = req.validated.topic
       const priceInfo = pricingConfig.getEndpointInfo('GET /api/premium/research')
       const cost = priceInfo.price.slice(1)
-      broadcast({
+      sendEvent({
         type: 'agent_call',
         agent: `${priceInfo.emoji} Research Agent`,
         agentId: 'research-bot',
@@ -47,8 +56,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runResearch(topic)
-      broadcast({
+      const result = resultText(await runResearch(topic))
+      sendEvent({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Research Agent`,
         agentId: 'research-bot',
@@ -62,7 +71,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         result,
         model: MODEL_LABELS.research,
         cost: `${cost} USDC`,
-        paidVia: 'x402',
+        paidVia: offline ? 'offline-synthetic' : 'x402',
+        ...offlineFields,
       })
     } catch (err) {
       next(err)
@@ -74,7 +84,7 @@ export function registerPremiumRoutes(app, deps = {}) {
       const text = req.validated.text
       const priceInfo = pricingConfig.getEndpointInfo('GET /api/premium/summarize')
       const cost = priceInfo.price.slice(1)
-      broadcast({
+      sendEvent({
         type: 'agent_call',
         agent: `${priceInfo.emoji} Summary Agent`,
         agentId: 'summary-bot',
@@ -82,8 +92,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runSummary(text)
-      broadcast({
+      const result = resultText(await runSummary(text))
+      sendEvent({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Summary Agent`,
         agentId: 'summary-bot',
@@ -96,7 +106,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         result,
         model: MODEL_LABELS.summary,
         cost: `${cost} USDC`,
-        paidVia: 'x402',
+        paidVia: offline ? 'offline-synthetic' : 'x402',
+        ...offlineFields,
       })
     } catch (err) {
       next(err)
@@ -108,7 +119,7 @@ export function registerPremiumRoutes(app, deps = {}) {
       const topic = req.validated.topic
       const priceInfo = pricingConfig.getEndpointInfo('GET /api/premium/analyze')
       const cost = priceInfo.price.slice(1)
-      broadcast({
+      sendEvent({
         type: 'agent_call',
         agent: `${priceInfo.emoji} Analysis Agent`,
         agentId: 'analyst-bot',
@@ -116,8 +127,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runAnalysis(topic)
-      broadcast({
+      const result = resultText(await runAnalysis(topic))
+      sendEvent({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Analysis Agent`,
         agentId: 'analyst-bot',
@@ -131,7 +142,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         result,
         model: MODEL_LABELS.analysis,
         cost: `${cost} USDC`,
-        paidVia: 'x402',
+        paidVia: offline ? 'offline-synthetic' : 'x402',
+        ...offlineFields,
       })
     } catch (err) {
       next(err)
@@ -143,7 +155,7 @@ export function registerPremiumRoutes(app, deps = {}) {
       const prompt = req.validated.prompt
       const priceInfo = pricingConfig.getEndpointInfo('GET /api/premium/code')
       const cost = priceInfo.price.slice(1)
-      broadcast({
+      sendEvent({
         type: 'agent_call',
         agent: `${priceInfo.emoji} Code Agent`,
         agentId: 'code-bot',
@@ -151,8 +163,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runCode(prompt)
-      broadcast({
+      const result = resultText(await runCode(prompt))
+      sendEvent({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Code Agent`,
         agentId: 'code-bot',
@@ -166,7 +178,8 @@ export function registerPremiumRoutes(app, deps = {}) {
         result,
         model: MODEL_LABELS.code,
         cost: `${cost} USDC`,
-        paidVia: 'x402',
+        paidVia: offline ? 'offline-synthetic' : 'x402',
+        ...offlineFields,
       })
     } catch (err) {
       next(err)

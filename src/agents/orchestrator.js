@@ -55,6 +55,7 @@ import {
   XLM_FALLBACK_POLICY,
 } from './settlement.js'
 import { normalizeContent } from './response-normalization.js'
+import { createSyntheticReceipt } from '../offline/fixtures.js'
 import {
   DEFAULT_FAILED_OUTPUT_POLICY,
   countSteps,
@@ -85,7 +86,10 @@ const EXPLORER_BASE_URL = `${config.networkProfile.explorerBaseUrl}/tx/`
 let x402Fetch = null
 let x402InitError = null
 
-if (config.orchestratorSecret) {
+if (config.offline) {
+  // Offline demo mode never creates a live payment client (issue #155).
+  x402InitError = null
+} else if (config.orchestratorSecret) {
   try {
     const signer = createEd25519Signer(config.orchestratorSecret, config.network)
     const rpcConfig = config.stellarRpcUrl ? { url: config.stellarRpcUrl } : undefined
@@ -143,8 +147,8 @@ function walletReadinessFields(readiness) {
   }
 }
 
-// Warm the cache at startup; `check` never rejects.
-void currentWalletReadiness()
+// Warm the cache at startup; `check` never rejects. Offline mode uses fixtures.
+if (!config.offline) void currentWalletReadiness()
 
 function summarizeError(err) {
   return (err?.message || 'unknown error').substring(0, 180)
@@ -172,10 +176,18 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   // The quote is the marketplace price for this call. It is reported
   // separately from the settlement, which may be in another asset (#130).
   const quote = buildQuote(agent, config.networkProfile)
+  const broadcast = broadcastFn
+  // Offline demo mode (#155): deterministic fixture output plus a clearly
+  // marked synthetic receipt. No x402, wallet, or network path is used.
+  const offline = context.offline === true || config.offline === true
   // Both payment paths can be stubbed through the orchestration context so the
   // x402-only, XLM-only, mixed, and unpaid scenarios are exercised without
   // network access (#130).
-  const activeX402Fetch = context.x402Fetch !== undefined ? context.x402Fetch : x402Fetch
+  const activeX402Fetch = offline
+    ? null
+    : context.x402Fetch !== undefined
+      ? context.x402Fetch
+      : x402Fetch
 
   // One persisted attempt per (run, step) — see payment-attempts.js. The id
   // is derived from the run and step, so a reconciliation after a restart
@@ -192,7 +204,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   // The direct-payment path is a *fallback settlement* for the same logical
   // charge, so it is only permitted once that charge is known to have
   // failed terminally. With no x402 attempt there is nothing to reconcile.
-  let fallbackPermitted = !(activeX402Fetch && endpointFn)
+  let fallbackPermitted = offline ? false : !(activeX402Fetch && endpointFn)
   let x402FailureReason = null
 
   if (activeX402Fetch && endpointFn) {
@@ -243,7 +255,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
             proof: txHash ? { source: 'x402-settlement-header', txHash } : null,
             settlement,
           })
-          broadcastFn?.({
+          broadcast?.({
             type: 'x402_payment',
             agent: agent.name,
             agentId: agent.id,
@@ -383,7 +395,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
     fallbackPermitted = canAttemptFallback(paymentAttempt)
 
     if (fallbackPermitted) {
-      broadcastFn?.({
+      broadcast?.({
         type: 'x402_retry',
         agent: agent.name,
         agentId: agent.id,
@@ -406,7 +418,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
       // The earlier attempt may already have settled. Surface it as an
       // unresolved payment instead of starting a second settlement that
       // would charge one logical call twice.
-      broadcastFn?.({
+      broadcast?.({
         type: 'x402_settlement_unresolved',
         agent: agent.name,
         agentId: agent.id,
@@ -442,7 +454,7 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
     serviceResult = await serviceFn(input, {
       signal: context.signal,
       onRetryAttempt: (retry) => {
-        broadcastFn?.({
+        broadcast?.({
           type: 'anthropic_retry',
           agent: agent.name,
           agentId: agent.id,
@@ -485,6 +497,74 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
   }
   // A failure is never turned into an output string (#134).
   const result = executionError ? null : output
+
+  if (offline) {
+    let offlineSettlement = null
+    let receipt = null
+    if (!executionError) {
+      receipt = createSyntheticReceipt({
+        agentId: agent.id,
+        amount: quote.amount,
+        asset: quote.asset,
+      })
+      offlineSettlement = {
+        ...buildSettlement(quote, {
+          method: 'offline-synthetic',
+          asset: quote.asset,
+          issuer: quote.issuer,
+          network: quote.network,
+          amount: quote.amount,
+          txHash: receipt.txHash,
+          explorerUrl: null,
+          policy: 'offline-synthetic',
+        }),
+        synthetic: true,
+        receiptId: receipt.receiptId,
+        receiptLabel: receipt.receiptLabel,
+      }
+      paymentAttempt = confirmPaymentAttempt(paymentAttempt, {
+        txHash: receipt.txHash,
+        explorerUrl: null,
+        proof: { source: 'offline-synthetic', synthetic: true, receiptId: receipt.receiptId },
+        settlement: offlineSettlement,
+      })
+    }
+    const settled = Boolean(offlineSettlement)
+    return {
+      result,
+      executionStatus: executionError ? 'failed' : 'success',
+      error: executionError,
+      paymentStatus: derivePaymentStatus({ paymentSuccess: settled, paymentAttempt }),
+      paymentMethod: settled ? 'offline-synthetic' : 'none',
+      paymentSuccess: settled,
+      paidVia: settled ? 'offline-synthetic' : 'none',
+      txHash: settled ? receipt.txHash : null,
+      explorerUrl: null,
+      synthetic: true,
+      offline: true,
+      receipt,
+      receiptId: receipt?.receiptId || null,
+      receiptLabel: receipt?.receiptLabel || null,
+      usage: capturedUsage || unavailableUsage(agent.model || null, 'offline_fixture'),
+      responseMeta: capturedResponseMeta,
+      provenance: capturedProvenance,
+      paymentAttempt,
+      paymentReconciliationRequired: false,
+      quote,
+      settlement: offlineSettlement,
+      quotedAmount: quote.amount,
+      quotedAsset: quote.asset,
+      quotedIssuer: quote.issuer,
+      quotedNetwork: quote.network,
+      quotedAmountExact: quote.amountExact,
+      settledAmount: settled ? offlineSettlement.amount : null,
+      settledAsset: settled ? offlineSettlement.asset : null,
+      settledIssuer: settled ? offlineSettlement.issuer : null,
+      settledNetwork: settled ? offlineSettlement.network : null,
+      settledAmountExact: settled ? offlineSettlement.amountExact : null,
+      warning: undefined,
+    }
+  }
 
   let paymentResult = { success: false, txHash: null }
   let directPaymentOutcome = null
@@ -680,6 +760,13 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
     throw abortErr
   }
 
+  // Offline demo mode (#155): every event carries the offline marker.
+  const offline = context.offline === true || config.offline === true
+  const broadcast = (event) => {
+    if (typeof broadcastFn !== 'function') return
+    broadcastFn(offline ? { ...event, mode: 'offline', offline: true } : event)
+  }
+
   const startTime = Date.now()
   const results = []
   const payments = []
@@ -691,21 +778,29 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
   let totalSpent = AssetAmount.zero('USDC')
   let x402PaymentCount = 0
   let xlmFallbackCount = 0
+  let offlinePaymentCount = 0
   let unpaidCount = 0
   let accumulatedContext = ''
   // Failed output stays out of later prompts unless the caller opts in (#134).
   const failedOutputPolicy = context.failedOutputPolicy || DEFAULT_FAILED_OUTPUT_POLICY
 
-  const readiness = await currentWalletReadiness()
+  const readiness = offline
+    ? { ready: true, synthetic: true, offline: true, reason: null, asset: 'USDC' }
+    : await currentWalletReadiness()
+  const paymentFlow = offline
+    ? 'offline-synthetic'
+    : x402Fetch
+      ? 'x402-http402'
+      : 'stellar-xlm-fallback'
 
-  broadcastFn?.({
+  broadcast?.({
     type: 'orchestrator_start',
     task,
     budget,
-    x402Configured: !!x402Fetch,
-    x402InitError,
+    x402Configured: offline ? false : !!x402Fetch,
+    x402InitError: offline ? null : x402InitError,
     ...walletReadinessFields(readiness),
-    paymentFlow: x402Fetch ? 'x402-http402' : 'stellar-xlm-fallback',
+    paymentFlow,
     timestamp: new Date().toISOString(),
   })
 
@@ -753,7 +848,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         {
           signal: context.signal,
           onRetryAttempt: (retry) => {
-            broadcastFn?.({
+            broadcast?.({
               type: 'anthropic_retry',
               phase: 'planning',
               attempt: retry.attempt,
@@ -814,7 +909,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
   usageEntries.push(planningUsageEntry)
 
-  broadcastFn?.({
+  broadcast?.({
     type: 'orchestrator_plan',
     plan: plan.plan,
     subtaskCount: plan.subtasks?.length || 0,
@@ -844,7 +939,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     const cost = agentCost(agent)
 
     if (exceedsBudget(totalSpent, cost, exactBudget)) {
-      broadcastFn?.({
+      broadcast?.({
         ...buildBudgetLimitEvent(agent, exactBudget, totalSpent),
         agentId: agent.id,
         executionStatus: 'skipped',
@@ -869,7 +964,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         activeInput = `Action: "${subtask.input}"\n\nContext:\n${accumulatedContext.substring(0, 3000)}`
     }
 
-    broadcastFn?.({
+    broadcast?.({
       type: 'agent_call',
       agent: agent.name,
       agentId: agent.id,
@@ -880,18 +975,18 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       cost: agent.price,
       currency: agent.currency,
       quoted: true,
-      paymentFlow: x402Fetch ? 'x402-http402' : 'stellar-xlm-fallback',
+      paymentFlow,
       timestamp: new Date().toISOString(),
     })
 
-    const agentResponse = await callAgentViaX402(agent, activeInput, broadcastFn, context)
+    const agentResponse = await callAgentViaX402(agent, activeInput, broadcast, context)
 
     if (agentResponse?.paymentAttempt) {
       paymentAttempts = upsertPaymentAttempt(paymentAttempts, agentResponse.paymentAttempt)
     }
 
     if (agentResponse?.paymentReconciliationRequired) {
-      broadcastFn?.({
+      broadcast?.({
         type: 'payment_reconciliation_required',
         agent: agent.name,
         agentId: agent.id,
@@ -910,6 +1005,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     const bucket = paymentBucket(agentResponse.paidVia)
     if (bucket === 'x402') x402PaymentCount += 1
     else if (bucket === 'stellar-xlm') xlmFallbackCount += 1
+    else if (bucket === 'offline') offlinePaymentCount += 1
     else unpaidCount += 1
 
     // Provider token usage is tracked independently of the settled
@@ -921,7 +1017,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     // Surface truncation/empty-content explicitly rather than letting a
     // cut-off or blank agent output pass silently as a normal result.
     if (agentResponse.responseMeta?.truncated || agentResponse.responseMeta?.empty) {
-      broadcastFn?.({
+      broadcast?.({
         type: 'agent_response_incomplete',
         agent: agent.name,
         agentId: agent.id,
@@ -970,6 +1066,16 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       responseMeta: agentResponse.responseMeta || null,
       // Output provenance (issue #151) - identifies demo/fallback/live responses
       provenance: agentResponse.provenance || null,
+      // Offline demo marker and synthetic receipt (#155).
+      ...(agentResponse.synthetic
+        ? {
+            offline: true,
+            synthetic: true,
+            receipt: agentResponse.receipt || null,
+            receiptId: agentResponse.receiptId || null,
+            receiptLabel: agentResponse.receiptLabel || null,
+          }
+        : {}),
       // The persisted attempt for this step (#131) — an `unknown` outcome
       // stays visible here as a pending charge, never as a settled one.
       paymentAttempt: agentResponse.paymentAttempt || null,
@@ -980,7 +1086,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     accumulatedContext = nextStepContext(accumulatedContext, agentResult, failedOutputPolicy)
     payments.push(agentResponse)
 
-    broadcastFn?.({
+    broadcast?.({
       type: 'agent_response',
       agent: agent.name,
       agentId: agent.id,
@@ -1003,6 +1109,14 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       explorerUrl: agentResponse.explorerUrl || null,
       // Output provenance - distinguishes live, demo, and remote responses
       provenance: agentResponse.provenance || null,
+      ...(agentResponse.synthetic
+        ? {
+            offline: true,
+            synthetic: true,
+            receiptId: agentResponse.receiptId || null,
+            receiptLabel: agentResponse.receiptLabel || null,
+          }
+        : {}),
       // The step's payment attempt, persisted by the route as soon as it
       // is observed so it survives a crash before completeRun (#131).
       paymentAttempt: agentResponse.paymentAttempt || null,
@@ -1016,7 +1130,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         paymentMethod: agentResponse.paidVia,
         txHash: agentResponse.txHash || null,
       })
-      broadcastFn?.({
+      broadcast?.({
         type: 'payment',
         from: 'Orchestrator',
         to: agent.name,
@@ -1031,7 +1145,15 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         method: agentResponse.paidVia,
         settlementPolicy: agentResponse.settlement?.policy || null,
         txHash: agentResponse.txHash,
-        explorerUrl: agentResponse.explorerUrl,
+        explorerUrl: offline ? null : agentResponse.explorerUrl,
+        ...(agentResponse.synthetic
+          ? {
+              offline: true,
+              synthetic: true,
+              receiptId: agentResponse.receiptId || null,
+              receiptLabel: agentResponse.receiptLabel || null,
+            }
+          : {}),
         timestamp: new Date().toISOString(),
       })
     }
@@ -1039,7 +1161,9 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
   const elapsed = Date.now() - startTime
   const budgetExhausted = isBudgetExhausted(totalSpent, exactBudget)
-  const paymentProtocol = paymentProtocolSummary(x402PaymentCount, xlmFallbackCount)
+  const paymentProtocol = offline
+    ? 'offline-synthetic'
+    : paymentProtocolSummary(x402PaymentCount, xlmFallbackCount)
   const successfulPayments = payments.filter((p) => p.paymentSuccess)
   const successfulTxs = successfulPayments.filter((p) => p.txHash)
   // Settled totals are per asset. Nothing here adds an XLM settlement to a
@@ -1057,7 +1181,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
   const outcome = deriveRunOutcome(results)
   const stepCounts = countSteps(results)
 
-  broadcastFn?.({
+  broadcast?.({
     type: 'orchestrator_complete',
     outcome,
     stepCounts,
@@ -1077,7 +1201,9 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     paymentProtocol,
     x402PaymentCount,
     xlmFallbackCount,
+    offlinePaymentCount,
     unpaidCount,
+    ...(offline ? { offline: true, mode: 'offline', syntheticReceipts: true } : {}),
     ...walletReadinessFields(readiness),
     usageSummary,
     paymentAttemptSummary,
@@ -1112,8 +1238,10 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     paymentProtocol,
     x402PaymentCount,
     xlmFallbackCount,
+    offlinePaymentCount,
     unpaidCount,
-    x402Configured: !!x402Fetch,
+    x402Configured: offline ? false : !!x402Fetch,
+    ...(offline ? { offline: true, mode: 'offline', syntheticReceipts: true } : {}),
     ...walletReadinessFields(readiness),
     results,
     payments: successfulPayments,
@@ -1142,16 +1270,25 @@ export async function previewOrchestration(task, budget, broadcastFn, context = 
     throw abortErr
   }
 
+  const offline = context.offline === true || config.offline === true
+  const broadcast = (event) => {
+    if (typeof broadcastFn !== 'function') return
+    broadcastFn(offline ? { ...event, mode: 'offline', offline: true } : event)
+  }
+
   const exactBudget = AssetAmount.from(budget, 'USDC')
   let totalQuote = AssetAmount.zero('USDC')
 
-  const readiness = await currentWalletReadiness()
+  const readiness = offline
+    ? { ready: true, synthetic: true, offline: true, reason: null, asset: 'USDC' }
+    : await currentWalletReadiness()
 
-  broadcastFn?.({
+  broadcast?.({
     type: 'orchestrator_preview_start',
     task,
     budget,
-    x402Configured: !!x402Fetch,
+    x402Configured: offline ? false : !!x402Fetch,
+    ...(offline ? { mode: 'offline', offline: true } : {}),
     timestamp: new Date().toISOString(),
   })
 
@@ -1201,7 +1338,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         {
           signal: context.signal,
           onRetryAttempt: (retry) => {
-            broadcastFn?.({
+            broadcast?.({
               type: 'anthropic_retry',
               phase: 'planning',
               attempt: retry.attempt,
@@ -1266,6 +1403,10 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       quote: formatAmount(cost),
       quoteExact: cost.toJSON(),
       currency: agent.currency || 'USDC',
+      // Compatibility fields used by the preview workflow consumers.
+      quotedCost: formatAmount(cost),
+      quotedAsset: agent.currency || 'USDC',
+      dependencies: [],
     })
   }
 
@@ -1289,7 +1430,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
 
   activePlansStore.set(planId, planRecord)
 
-  broadcastFn?.({
+  broadcast?.({
     type: 'orchestrator_preview_complete',
     planId,
     totalQuote: planRecord.totalQuote,
@@ -1312,7 +1453,8 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       entries: [planningUsageEntry],
       summary: summarizeUsageByPhase([planningUsageEntry]),
     },
-    x402Configured: !!x402Fetch,
+    x402Configured: offline ? false : !!x402Fetch,
+    ...(offline ? { offline: true, mode: 'offline' } : {}),
     ...walletReadinessFields(readiness),
   }
 }

@@ -6,6 +6,8 @@
     "dev": "node src/server.js",
     "start": "node src/server.js",
     "demo": "node src/demo.js",
+    "demo:offline": "node src/offline/server.js",
+    "demo:offline:check": "node tests/offline-demo.test.js",
     "preflight": "node src/demo-preflight.js",
     "record:video": "node src/record-demo-video.js",
     "voiceover": "node src/generate-demo-voiceover.js",

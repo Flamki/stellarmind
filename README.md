@@ -168,6 +168,27 @@ Open `http://localhost:3001`.
 Because `INTERNAL_BASE_URL` defaults to `http://localhost:$PORT`, local demo setup stays one-command
 simple: `npm run dev`.
 
+### Offline demo mode (no credentials or funding)
+
+Start the complete dashboard with deterministic fixtures and clearly synthetic payment receipts:
+
+```bash
+npm run demo:offline
+```
+
+Open `http://localhost:3100` (or set `PORT`). This command needs no API keys, wallets, or network
+access. It makes no external requests and submits no live transactions. Offline mode is opt-in
+(`DEMO_MODE=offline` or `OFFLINE_DEMO=1`).
+
+- Plans, agent responses, and wallet balances are deterministic fixtures under `src/offline/`.
+- Receipts have `synthetic: true`, a `SYNTHETIC-...` id, and `explorerUrl: null`. They never link to
+  an explorer transaction.
+- The status endpoint, SSE events, run history, and results all report `offline: true` and
+  `mode: "offline"`.
+- Fixtures cover a successful run (budget `0.10`), a partial run (task containing `partial` or
+  `fail`), and a budget-limited run (budget `0.02`, which skips later steps).
+- Verify all fixtures with network access blocked: `npm run demo:offline:check`.
+
 ## API Quick Reference (curl)
 
 With the dev server running (`npm run dev`), copy-paste these local-first examples:
@@ -340,19 +361,21 @@ Storage modes:
 
 ## Available Commands
 
-| Command                   | Purpose                                                 |
-| ------------------------- | ------------------------------------------------------- |
-| `npm run dev`             | Start local server                                      |
-| `npm run demo`            | Run end-to-end demo flow                                |
-| `npm run preflight`       | Validate readiness (x402, wallets, model, payment path) |
-| `npm run setup`           | Generate/fund Stellar testnet wallets                   |
-| `npm run setup:usdc`      | Add USDC trustlines for settlement                      |
-| `npm run lint`            | Run ESLint against the repository                       |
-| `npm run lint:fix`        | Fix ESLint issues automatically                         |
-| `npm run format`          | Format source and docs with Prettier                    |
-| `npm run record:video`    | Capture website-only demo video                         |
-| `npm run voiceover`       | Generate narration track                                |
-| `npm run record:narrated` | Full narrated demo render pipeline                      |
+| Command                      | Purpose                                                 |
+| ---------------------------- | ------------------------------------------------------- |
+| `npm run dev`                | Start local server                                      |
+| `npm run demo`               | Run end-to-end demo flow                                |
+| `npm run demo:offline`       | Start dashboard demo with offline fixtures              |
+| `npm run demo:offline:check` | Run offline fixture checks with network blocked         |
+| `npm run preflight`          | Validate readiness (x402, wallets, model, payment path) |
+| `npm run setup`              | Generate/fund Stellar testnet wallets                   |
+| `npm run setup:usdc`         | Add USDC trustlines for settlement                      |
+| `npm run lint`               | Run ESLint against the repository                       |
+| `npm run lint:fix`           | Fix ESLint issues automatically                         |
+| `npm run format`             | Format source and docs with Prettier                    |
+| `npm run record:video`       | Capture website-only demo video                         |
+| `npm run voiceover`          | Generate narration track                                |
+| `npm run record:narrated`    | Full narrated demo render pipeline                      |
 
 ## Demo Acceptance Checklist
 
@@ -391,6 +414,10 @@ src/
   config.js
   server.js
   demo.js
+  offline/
+    fixtures.js
+    index.js
+    server.js
   demo-preflight.js
   setup-wallets.js
   setup-usdc.js

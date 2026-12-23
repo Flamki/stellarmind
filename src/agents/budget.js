@@ -191,11 +191,13 @@ export function buildBudgetLimitEvent(agent, budget, totalSpent) {
  * Classify a single step's payment outcome into an accounting bucket.
  * Anything that is not a confirmed x402 or direct-XLM payment counts as unpaid.
  * @param {string|undefined|null} paidVia
- * @returns {'x402' | 'stellar-xlm' | 'unpaid'}
+ * @returns {'x402' | 'stellar-xlm' | 'offline' | 'unpaid'}
  */
 export function paymentBucket(paidVia) {
   if (paidVia === 'x402') return 'x402'
   if (paidVia === 'stellar-xlm-direct') return 'stellar-xlm'
+  // Offline demo receipts are synthetic and never count as live settlements.
+  if (paidVia === 'offline-synthetic') return 'offline'
   return 'unpaid'
 }
 

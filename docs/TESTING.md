@@ -40,6 +40,7 @@ automatically.
 **Examples:**
 
 - Demo scripts (`npm run demo`)
+- Offline demo dashboard (`npm run demo:offline`, `src/offline/server.js`)
 - Load tests (`tests/load/load-test.js`)
 - Smoke tests with real server startup (`npm run smoke`)
 
@@ -68,6 +69,12 @@ npm run smoke
 
 # Run demo (opt-in, requires funded wallets)
 npm run demo
+
+# Run offline demo fixtures with network access blocked (no credentials or funding)
+npm run demo:offline:check
+
+# Start the offline dashboard demo (no external requests)
+npm run demo:offline
 ```
 
 ## Adding New Tests

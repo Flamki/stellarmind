@@ -8,12 +8,18 @@ import { RUN_LIST_ORDER, encodeRunCursor } from '../storage/run-query.js'
 import { logger } from '../logger.js'
 import { config } from '../config.js'
 import { OrchestrationAdmissionQueue } from '../agents/orchestration-queue.js'
-import { previewOrchestration, executePlan, activePlansStore } from '../agents/orchestrator.js'
+import {
+  previewOrchestration as defaultPreviewOrchestration,
+  executePlan as defaultExecutePlan,
+  activePlansStore,
+} from '../agents/orchestrator.js'
 
 export function registerOrchestrationRoutes(app, deps = {}) {
   const {
     runHistoryStore,
     orchestrate: orchestrateFn,
+    previewOrchestration = defaultPreviewOrchestration,
+    executePlan = defaultExecutePlan,
     broadcast = () => {},
     // Optional read-only probe: (attempt) => { settled, txHash?, proof? }.
     // See the reconcile endpoint below and docs/architecture.md (#131).

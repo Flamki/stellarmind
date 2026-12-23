@@ -13,10 +13,12 @@ import { HTTPFacilitatorClient } from '@x402/core/server'
 import { ExactStellarScheme } from '@x402/stellar/exact/server'
 
 // ─── Validate Pricing Configuration at Startup ──────────────
-const pricingValidation = validateAll(pricingConfig, {
-  network: config.network,
-  payTo: config.serverAddress,
-})
+// Pricing structure is always validated. x402 payTo is required only when a
+// server wallet is configured; without one the paywall is explicitly disabled.
+const pricingValidation = validateAll(
+  pricingConfig,
+  config.serverAddress ? { network: config.network, payTo: config.serverAddress } : {}
+)
 
 if (!pricingValidation.valid) {
   logger.error('pricing_config_validation_failed', { errors: pricingValidation.errors })
@@ -68,6 +70,9 @@ const isMainModule =
 if (isMainModule) {
   const PORT = config.port
   const server = app.listen(PORT, () => {
+    const actualPort = server.address()?.port ?? PORT
+    // Used by scripts/tests that start the server on an ephemeral port.
+    console.log(`  listening on http://localhost:${actualPort}`)
     console.log(`
 ╔══════════════════════════════════════════════════╗
 ║         🧠 StellarMind — AI Agent Marketplace     ║

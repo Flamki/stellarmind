@@ -107,7 +107,8 @@ Notes:
 
 - The x402 paywall middleware only guards `/api/premium/*`; all other routes are free. If
   `SERVER_STELLAR_ADDRESS` is unset, the paywall is disabled and premium endpoints respond without
-  payment (useful for local demos).
+  payment (useful for local demos). Offline demo mode (`npm run demo:offline`) replaces this with
+  deterministic fixtures and synthetic receipts.
 - `/api/orchestrate` and `/api/config/apikey` sit behind in-memory fixed-window rate limiters
   ([`rateLimiter.js`](../src/middleware/rateLimiter.js)).
 - `GET /api/events` is the SSE hub: the orchestrator and premium routes `broadcast()` live events
@@ -395,18 +396,19 @@ key returns that failure until the mapping expires; use a new key to retry the w
 Driven by environment variables (see [`.env.example`](../.env.example) and
 [`src/config.js`](../src/config.js)):
 
-| Variable                                   | Purpose                                                                 |
-| ------------------------------------------ | ----------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`                        | Enables live Claude calls; without it, demo fallbacks are used          |
-| `ANTHROPIC_REQUEST_TIMEOUT_MS`             | Per-attempt deadline; a timed-out attempt is aborted before any retry   |
-| `ANTHROPIC_MAX_RETRIES`                    | Only retry budget (SDK retries are off): attempts = `1 + this value`    |
-| `ANTHROPIC_OVERALL_TIMEOUT_MS`             | Optional deadline across all attempts and retry delays (`0` = none)     |
-| `SERVER_STELLAR_ADDRESS` / `_SECRET`       | Receives payments; presence enables the x402 paywall                    |
-| `ORCHESTRATOR_STELLAR_ADDRESS` / `_SECRET` | Pays for agent calls (x402 + XLM fallback)                              |
-| `NETWORK`                                  | Stellar network profile (default and only supported: `stellar:testnet`) |
-| `FACILITATOR_URL`                          | x402 facilitator that verifies and settles payments                     |
-| `STELLAR_RPC_URL` / `STELLAR_HORIZON_URL`  | Optional; must match the selected profile or startup fails              |
-| `INTERNAL_BASE_URL`                        | Origin the orchestrator uses to reach `/api/premium/*`                  |
+| Variable                                   | Purpose                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`                        | Enables live Claude calls; without it, demo fallbacks are used            |
+| `ANTHROPIC_REQUEST_TIMEOUT_MS`             | Per-attempt deadline; a timed-out attempt is aborted before any retry     |
+| `ANTHROPIC_MAX_RETRIES`                    | Only retry budget (SDK retries are off): attempts = `1 + this value`      |
+| `ANTHROPIC_OVERALL_TIMEOUT_MS`             | Optional deadline across all attempts and retry delays (`0` = none)       |
+| `SERVER_STELLAR_ADDRESS` / `_SECRET`       | Receives payments; presence enables the x402 paywall                      |
+| `ORCHESTRATOR_STELLAR_ADDRESS` / `_SECRET` | Pays for agent calls (x402 + XLM fallback)                                |
+| `NETWORK`                                  | Stellar network profile (default and only supported: `stellar:testnet`)   |
+| `FACILITATOR_URL`                          | x402 facilitator that verifies and settles payments                       |
+| `STELLAR_RPC_URL` / `STELLAR_HORIZON_URL`  | Optional; must match the selected profile or startup fails                |
+| `INTERNAL_BASE_URL`                        | Origin the orchestrator uses to reach `/api/premium/*`                    |
+| `DEMO_MODE=offline` / `OFFLINE_DEMO=1`     | Opt-in offline demo mode: fixtures, synthetic receipts, no external calls |
 
 ### Network Profile
 
@@ -418,6 +420,16 @@ instead of hard-coding testnet. `stellar:testnet` is supported. Unknown networks
 disabled networks such as `stellar:pubnet`, fail at startup with a `NetworkConfigError`. Endpoint
 overrides that point at a different network are rejected as mismatches. Friendbot is available only
 on the testnet profile.
+
+## Offline Demo Mode
+
+`npm run demo:offline` starts the dashboard through an explicit offline composition
+(`src/offline/index.js`). It injects deterministic planning, agent responses, balances, and
+synthetic payment receipts into the app factory: no x402 middleware, wallet secrets, Anthropic key,
+or Horizon/RPC calls are configured. Synthetic receipts carry `synthetic: true`, a `SYNTHETIC-...`
+id, a `receiptLabel` that says it is not an on-chain transaction, and `explorerUrl: null`. Status,
+readiness, SSE events, premium/free endpoint responses, run history, and dashboard rendering all
+report `offline: true` and `mode: "offline"`. When the flag is not set, live behavior is unchanged.
 
 ## Related
 
