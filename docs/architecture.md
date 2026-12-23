@@ -265,7 +265,7 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    │      ┌──────────────────────────────────────────────────────────────┐
    │      │ budget guard:  if totalSpent + cost > budget → skip            │
    │      │                (emit budget_limit; record skipped + reason)    │
-   │      │ context relay: feed the previous agent's output as context     │
+   │      │ context relay: feed the last successful output as context      │
    │      │                into the next agent's input                     │
    │      │ pay + run:     callAgentViaX402(agent, input)                  │
    │      │                  ├─ x402 paid call  → /api/premium/* (Payment Flow) │
@@ -274,12 +274,50 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    │      └──────────────────────────────────────────────────────────────┘
    │
    │ 3. SUMMARIZE
+   │      outcome (completed | partial | failed), stepCounts,
    │      totalSpent, agentsUsed / agentsSkipped, budgetExhausted,
    │      paymentProtocol (x402 | stellar-xlm | mixed | none), txCount,
    │      per-agent results with txHash + explorerUrl
    ▼
 JSON response  +  orchestrator_complete (SSE)
 ```
+
+### Step and run outcomes (#134)
+
+Every entry in `results[]` answers two independent questions. Definitions live in
+[`outcomes.js`](../src/agents/outcomes.js).
+
+| `executionStatus` | Meaning                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `success`         | The agent produced output.                                                                                  |
+| `failed`          | The agent threw, returned no output, or does not exist. `output` is `null`; `error` is `{ code, message }`. |
+| `skipped`         | The step was deliberately not run (budget guardrail); `reason` says why.                                    |
+
+| `paymentStatus` | Meaning                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| `settled`       | A charge was confirmed, even if execution then failed.               |
+| `pending`       | A charge may have happened; reconciliation is required (#131).       |
+| `failed`        | A payment was attempted and did not settle.                          |
+| `unpaid`        | The step ran but no payment was attempted.                           |
+| `not_attempted` | The step never reached the payment stage (skipped or unknown agent). |
+
+When execution fails, a charge that already happened keeps its settlement, proof and place in
+`payments`, but no new direct payment is started. The step's quote stays reserved in `totalSpent`,
+so a failure never frees budget for extra steps.
+
+The run `outcome` is derived from execution statuses only: `completed` when every step succeeded,
+`partial` when some did, and `failed` when none did (including runs where every step was skipped).
+`stepCounts` holds `{ total, success, failed, skipped }`. `agentsUsed` still counts every step that
+was not skipped, failed ones included.
+
+`outcome` is separate from the run-history `status`, which is the lifecycle: `status: "completed"`
+means orchestration finished, `status: "failed"` means it was aborted by an error. The `status`
+filter of `GET /api/runs` uses the lifecycle. Runs saved before this field existed get an outcome
+derived from their stored steps, or `null` if none were stored.
+
+Failed output is not passed to later steps; they keep the last successful output. A caller of
+`orchestrate()` can opt in with `failedOutputPolicy: 'include'` in the context, which adds a note
+labelled `[FAILED STEP ...]`. The HTTP API always uses the default, `exclude`.
 
 ### Agent Catalog
 

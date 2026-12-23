@@ -62,7 +62,9 @@ async function main() {
     console.log('═'.repeat(60))
 
     const logEvent = (event) => {
+      const failed = event.executionStatus === 'failed' || event.outcome === 'failed'
       const prefix =
+        (failed && '❌') ||
         {
           orchestrator_start: '🎯',
           orchestrator_plan: '📋',
@@ -73,7 +75,8 @@ async function main() {
           x402_retry: '⚠️',
           budget_limit: '🛑',
           orchestrator_complete: '🏁',
-        }[event.type] || '📡'
+        }[event.type] ||
+        '📡'
       console.log(`  ${prefix} ${event.type}: ${JSON.stringify(event).substring(0, 120)}`)
     }
 
@@ -81,6 +84,7 @@ async function main() {
       const result = await orchestrate(task, budget, logEvent)
 
       console.log(`\n  📊 Result Summary:`)
+      console.log(`     Outcome: ${result.outcome} (${JSON.stringify(result.stepCounts)})`)
       console.log(`     Agents used: ${result.agentsUsed}`)
       console.log(`     Total spent: ${result.totalSpent} USDC`)
       console.log(`     Payment protocol: ${result.paymentProtocol}`)

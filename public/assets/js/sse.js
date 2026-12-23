@@ -77,6 +77,15 @@ function addFeed(ev) {
             : ''
         : ''
       sb = `${ev.paidVia ? '[' + ev.paidVia + '] ' : ''}${(ev.resultPreview || 'Output received').substring(0, 40)}...${provenanceIndicator}`
+      {
+        const failedStep = RunOutcome.failedStepFeed(ev)
+        if (failedStep) {
+          ic = failedStep.icon
+          cl = failedStep.feedClass
+          lb = failedStep.label
+          sb = failedStep.detail
+        }
+      }
       break
     case 'payment':
       ic = '💸'
@@ -92,9 +101,9 @@ function addFeed(ev) {
       sb = `Need ${ev.cost}, ${ev.remaining} left`
       break
     case 'orchestrator_complete':
-      ic = '🏁'
-      cl = 'ok'
-      lb = `Done - quoted ${ev.quotedTotal || ev.totalSpent} USDC`
+      ic = RunOutcome.view(ev.outcome).icon
+      cl = RunOutcome.view(ev.outcome).feedClass
+      lb = `${RunOutcome.view(ev.outcome).label} - quoted ${ev.quotedTotal || ev.totalSpent} USDC`
       sb = `Settled: ${ev.settledSummary || 'none'} | ${ev.agentsUsed} agents | ${ev.elapsed}`
       break
     case 'error':

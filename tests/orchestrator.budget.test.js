@@ -153,6 +153,8 @@ test('produces a skipped record with agentId and reason', () => {
   assert.deepStrictEqual(r, {
     agentId: 'analyst-bot',
     skipped: true,
+    executionStatus: 'skipped',
+    paymentStatus: 'not_attempted',
     reason: 'Budget limit (0.0400 USDC remaining, need 0.05)',
   })
 })
