@@ -31,6 +31,7 @@
     "eval": "node evals/run.js --check",
     "eval:accept": "node evals/run.js --update",
     "eval:live": "node evals/run.js --live",
+    "test:outcomes": "node tests/step-outcomes.test.js",
     "test:usage": "node tests/usage-tracking.test.js",
     "test:premium": "node tests/premium-endpoints.integration.test.js && node tests/premium-routes-ownership.test.js",
     "test:normalization": "node tests/response-normalization.test.js",

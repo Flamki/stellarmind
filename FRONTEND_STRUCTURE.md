@@ -25,6 +25,7 @@ public/
 │       ├── wallet.js            # Wallet balance fetching and display
 │       ├── sse.js               # Server-Sent Events connection and feed
 │       ├── rendering.js         # Result display and progress rendering
+│       ├── run-outcome.js       # Step and run outcome labels (loaded before rendering.js)
 │       ├── orchestration.js     # Task execution and live run tracking
 │       ├── pages.js             # Page-specific data loading (status, tx, agents)
 │       └── init.js              # App initialization and event listeners

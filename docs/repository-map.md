@@ -42,6 +42,7 @@ stellarmind/
 | `src/config.js`         | Application configuration                            |
 | `src/logger.js`         | Structured logging                                   |
 | `src/pricing.config.js` | Pricing model configuration                          |
+| `src/pricing.lookup.js` | Agent price lookup, checked at startup               |
 | `src/server.js`         | Express server entry point                           |
 
 ### Key Directories
@@ -52,9 +53,11 @@ Each agent module handles a specific AI task. Agents communicate through the orc
 files:
 
 - `orchestrator.js` — Central coordination module that dispatches tasks
-- `registry.js` — Agent definitions and metadata
+- `registry.js` — Agent definitions and metadata (prices come from `src/pricing.config.js`)
+- `fallback-plan.js` — Budget-aware fallback step selection at registry prices
 - `services.js` — Service functions for each agent
 - `budget.js` — Budget tracking and enforcement
+- `outcomes.js` — Step execution/payment statuses and the derived run outcome
 - `amount.js` — Exact asset amount calculations (zero drift)
 
 #### `src/routes/`
@@ -135,6 +138,7 @@ Stellar blockchain integration for wallet management and payment settlement.
 ## Common Tasks
 
 - **Adding a new agent**: See `src/agents/registry.js`, then add service in `src/agents/services.js`
+  and its price in `src/pricing.config.js`
 - **Adding a new API endpoint**: Create route handler in `src/routes/` or add to `src/server.js`
 - **Modifying the UI**: See `public/assets/js/` and `public/assets/css/`
 - **Testing**: `npm test`

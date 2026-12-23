@@ -226,7 +226,7 @@ async function loadHistoryPage() {
 
     listEl.innerHTML = data.runs
       .map((run) => {
-        const status = run.status || 'unknown'
+        const status = RunOutcome.historyStatus(run)
         const statusClass = `status-${status}`
         const created = run.createdAt ? new Date(run.createdAt).toLocaleString() : '—'
         const completed = run.completedAt ? new Date(run.completedAt).toLocaleString() : '—'

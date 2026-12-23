@@ -413,6 +413,7 @@ public/
       wallet.js                # Wallet data
       sse.js                   # Real-time events
       rendering.js             # Result display
+      run-outcome.js           # Step and run outcome labels
       orchestration.js         # Task execution
       pages.js                 # Page loading
       init.js                  # App startup

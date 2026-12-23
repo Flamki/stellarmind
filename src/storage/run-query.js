@@ -236,6 +236,8 @@ export function toRunSummary(run) {
     budget: run.budget ?? null,
     source: run.source ?? null,
     status: run.status ?? null,
+    outcome: run.outcome ?? null,
+    stepCounts: summary.stepCounts ?? null,
     createdAt: run.createdAt ?? null,
     updatedAt: run.updatedAt ?? null,
     completedAt: run.completedAt ?? null,

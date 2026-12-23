@@ -23,6 +23,9 @@ function startLiveRun(task, budget) {
     lastUpdateAt: Date.now(),
     planned: 0,
     completed: 0,
+    failed: 0,
+    outcome: null,
+    counts: null,
     spent: 0,
     running: true,
     startedAgents: new Set(),
@@ -94,8 +97,16 @@ function trackLiveEvent(ev) {
         activeRun.completedAgents.add(agentKey)
         activeRun.completed += 1
         activeRun.spent += Number.parseFloat(ev.cost || '0') || 0
-        pushLiveLine(`${ev.agent || 'Agent'} finished`)
-        appendResultLog(`${ev.agent || 'Agent'} output: ${ev.resultPreview || 'Result received.'}`)
+        if (RunOutcome.stepStatus(ev) === 'failed') {
+          activeRun.failed += 1
+          pushLiveLine(`${ev.agent || 'Agent'} failed`)
+          appendResultLog(`${ev.agent || 'Agent'} failed: ${RunOutcome.errorMessage(ev.error)}`)
+        } else {
+          pushLiveLine(`${ev.agent || 'Agent'} finished`)
+          appendResultLog(
+            `${ev.agent || 'Agent'} output: ${ev.resultPreview || 'Result received.'}`
+          )
+        }
       }
       break
     }
@@ -109,7 +120,9 @@ function trackLiveEvent(ev) {
     case 'orchestrator_complete':
       activeRun.running = false
       stopRunHeartbeat()
-      pushLiveLine('Run completed')
+      activeRun.outcome = ev.outcome || null
+      activeRun.counts = ev.stepCounts || null
+      pushLiveLine(`Run finished: ${RunOutcome.view(ev.outcome).label}`)
       break
 
     default:
@@ -219,7 +232,10 @@ async function confirmAndExecute() {
     loadWallets()
   } catch (e) {
     addFeed({ type: 'error', message: e.message })
-    if (activeRun) activeRun.running = false
+    if (activeRun) {
+      activeRun.running = false
+      activeRun.outcome = 'failed'
+    }
     stopRunHeartbeat()
     setResultTag('Error', 'amber')
     document.getElementById('result-status-line').textContent = `Execution failed: ${e.message}`

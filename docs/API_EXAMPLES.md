@@ -249,7 +249,8 @@ data: {"type":"agent_response","agent":"🔬 Research Agent","agentId":"research
 
 ### `GET /api/agents`
 
-List all registered agents with their capabilities, pricing, and status.
+List all registered agents with their capabilities, pricing, and status. Each `price` is the value
+configured for that agent in `src/pricing.config.js`, without the `$` prefix.
 
 **Request:**
 
@@ -697,6 +698,8 @@ curl -s -X POST http://localhost:3001/api/orchestrate \
     "reason": "No USDC/XLM conversion rate is configured. Settled amounts are reported per asset and are never added across assets."
   },
   "budgetExhausted": false,
+  "outcome": "completed",
+  "stepCounts": { "total": 4, "success": 4, "failed": 0, "skipped": 0 },
   "agentsUsed": 4,
   "agentsSkipped": 0,
   "paymentProtocol": "x402",
@@ -713,6 +716,9 @@ curl -s -X POST http://localhost:3001/api/orchestrate \
       "model": "claude-haiku-4-5-20251001",
       "input": "Explain why x402 on Stellar matters for AI agents.",
       "output": "[Research Agent — Powered by Claude Haiku]\n\nResearch findings on \"x402 on Stellar for AI agents\":\n\n• x402 provides HTTP-native micropayments that allow AI agents to autonomously pay for services without human intervention...",
+      "executionStatus": "success",
+      "paymentStatus": "settled",
+      "error": null,
       "cost": "0.01",
       "currency": "USDC",
       "quotedAmount": "0.01",
@@ -818,6 +824,31 @@ curl -s -X POST http://localhost:3001/api/orchestrate \
 > admitted. `settledTotals` reports what actually moved, grouped per asset; the x402 path settles
 > USDC, the direct fallback settles native XLM, and unpaid steps settle nothing. XLM and USDC
 > amounts are never added together (`settlementConversionPolicy.applied` is `false`).
+
+Check `outcome` (`completed`, `partial` or `failed`), not only the HTTP status: a run whose steps
+failed still answers `200` with structured steps. A failed step and a budget-skipped step look like
+this (see [Step and run outcomes](architecture.md#step-and-run-outcomes-134)):
+
+```json
+[
+  {
+    "agentId": "summary-bot",
+    "stepId": "step-1",
+    "executionStatus": "failed",
+    "paymentStatus": "unpaid",
+    "output": null,
+    "error": { "code": "AGENT_EXECUTION_FAILED", "message": "Provider timeout" }
+  },
+  {
+    "agentId": "analyst-bot",
+    "stepId": "step-2",
+    "executionStatus": "skipped",
+    "paymentStatus": "not_attempted",
+    "skipped": true,
+    "reason": "Budget limit (0.0000 USDC remaining, need 0.05)"
+  }
+]
+```
 
 ### `GET /api/orchestrate`
 
@@ -1010,6 +1041,8 @@ curl -s "http://localhost:3001/api/runs?limit=2&status=failed,interrupted&create
       "budget": 0.15,
       "source": "api",
       "status": "failed",
+      "outcome": "failed",
+      "stepCounts": null,
       "createdAt": "2026-10-30T12:00:00.000Z",
       "updatedAt": "2026-10-30T12:00:05.120Z",
       "completedAt": "2026-10-30T12:00:05.120Z",
@@ -1034,6 +1067,8 @@ curl -s "http://localhost:3001/api/runs?limit=2&status=failed,interrupted&create
       "budget": 0.1,
       "source": "api",
       "status": "interrupted",
+      "outcome": null,
+      "stepCounts": null,
       "createdAt": "2026-10-29T12:30:00.000Z",
       "updatedAt": "2026-10-29T12:31:10.000Z",
       "completedAt": null,

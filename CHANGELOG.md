@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Structured step and run outcomes (#134): every step reports `executionStatus` (`success`,
+  `failed`, `skipped`) and a separate `paymentStatus`, and runs report `outcome` (`completed`,
+  `partial`, `failed`) with `stepCounts` in the API, SSE events, and run history. The dashboard
+  labels partial and failed runs as such.
 - Complete transaction operations with explicit paging (#159): transactions in
   `GET /api/wallet/transactions` now report `operationsComplete`, the true `operationCount`, a
   `summary` (`kind`, `types`, `assets`, `direction`, `successful`) and per-operation `paging_token`
@@ -47,9 +51,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are always cleared or cancelled. The SDK's own retries are disabled, so real upstream attempts per
   request are `1 + ANTHROPIC_MAX_RETRIES`. New optional `ANTHROPIC_OVERALL_TIMEOUT_MS` bounds all
   attempts and retry delays; request cancellation propagates to the in-flight attempt.
+- The startup readiness check treated `getBalance()`'s `{ success, balances }` result as an array,
+  so it always failed with "Unable to verify x402 wallet readiness".
 
 ### Changed
 
+- A failed agent step now has `output: null` and a structured `error` (`{ code, message }`) instead
+  of an `Error: ...` string; an unknown agent's `error` uses the same shape. Failed output is no
+  longer passed to later steps, empty output counts as a failure, and a failed local execution no
+  longer starts a direct XLM payment. Charges that already settled are kept (#134).
 - Agent results record the model that actually responded (`provenance.model`), the provider, and a
   prompt revision/digest (`promptRevision`, `promptDigest`). After a model fallback `model` is the
   fallback model. Demo and remote x402 results no longer claim a live model: `model` is `null`
@@ -71,11 +81,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to via `runUrl`.
 - `GET /api/runs` rejects invalid `limit` values (non-integers and values below 1) with a structured
   `400` instead of silently falling back to the default. Values above 100 are clamped.
-
-### Fixed
-
-- The startup readiness check treated `getBalance()`'s `{ success, balances }` result as an array,
-  so it always failed with "Unable to verify x402 wallet readiness".
 
 ## [1.0.0] — 2026-08-09
 

@@ -157,12 +157,15 @@ export function exceedsBudget(totalSpent, cost, budget) {
  * @param {{ id: string, price: string }} agent
  * @param {AssetAmount|number|string} budget
  * @param {AssetAmount|number|string} totalSpent
- * @returns {{ agentId: string, skipped: true, reason: string }}
+ * @returns {{ agentId: string, skipped: true, executionStatus: 'skipped', paymentStatus: 'not_attempted', reason: string }}
  */
 export function buildSkipResult(agent, budget, totalSpent) {
   return {
     agentId: agent.id,
     skipped: true,
+    // Structured outcome (#134); `skipped` is kept for existing consumers.
+    executionStatus: 'skipped',
+    paymentStatus: 'not_attempted',
     reason: `Budget limit (${formatAmount(remainingBudget(budget, totalSpent))} USDC remaining, need ${agent.price})`,
   }
 }
@@ -257,6 +260,7 @@ export function isBudgetExhausted(totalSpent, budget) {
  * Count steps that actually ran (everything not explicitly skipped).
  * NOTE: this intentionally counts "agent not found" error entries as used,
  * preserving the orchestrator's existing behavior — see the test that pins it.
+ * Failed steps count as used too; `countSteps` in outcomes.js separates them.
  * @param {Array<{ skipped?: boolean }>} results
  * @returns {number}
  */

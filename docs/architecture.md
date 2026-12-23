@@ -65,7 +65,9 @@ as a real, verifiable transaction on the Stellar testnet.
 | Config            | [`src/config.js`](../src/config.js)                                     | Env-driven config (network, wallets, Anthropic, rate limits)     |
 | Pricing config    | [`src/pricing.config.js`](../src/pricing.config.js)                     | Single source of truth for premium prices; generates x402 config |
 | Pricing validator | [`src/pricing.validator.js`](../src/pricing.validator.js)               | Fails startup fast on invalid pricing                            |
+| Price lookup      | [`src/pricing.lookup.js`](../src/pricing.lookup.js)                     | Agent ID → configured price; fails startup on a bad mapping      |
 | Agent registry    | [`src/agents/registry.js`](../src/agents/registry.js)                   | Catalog of the 4 priced agents + discovery helpers               |
+| Fallback plan     | [`src/agents/fallback-plan.js`](../src/agents/fallback-plan.js)         | Budget-aware fallback step selection at registry prices          |
 | Agent services    | [`src/agents/services.js`](../src/agents/services.js)                   | Claude calls with timeout/retry, model fallback, demo fallbacks  |
 | Orchestrator      | [`src/agents/orchestrator.js`](../src/agents/orchestrator.js)           | Task planning, budget enforcement, paid agent calls              |
 | Settlement header | [`src/agents/settlement-header.js`](../src/agents/settlement-header.js) | Decodes the x402 settlement header → transaction hash            |
@@ -155,6 +157,15 @@ Notes:
 - Prices live only in [`pricing.config.js`](../src/pricing.config.js). It is validated at startup
   and generates both the x402 middleware config and the `/api/status` output, so pricing never
   drifts between layers.
+- The agent registry holds no prices of its own. [`pricing.lookup.js`](../src/pricing.lookup.js)
+  maps each agent ID to its configured price, and the registry (`/api/agents`, `estimateCost`), the
+  budget guardrail and the fallback plan all read that value. Changing one price in
+  `pricing.config.js` therefore changes the paywall quote, the catalog price, cost estimates and
+  which fallback steps fit a budget. Building the registry fails, and so does startup, when an agent
+  has no price, is priced by more than one endpoint entry, or a priced agent is not registered.
+- The fallback plan ([`fallback-plan.js`](../src/agents/fallback-plan.js)) adds agents in a fixed
+  order while they fit, comparing exact asset amounts: a step whose price equals the remaining
+  budget is selected, one base unit less and it is not.
 - The orchestrator's x402 client requires `ORCHESTRATOR_STELLAR_SECRET` plus a funded USDC trustline
   for the configured asset (code and issuer from the network profile). Readiness is cached for a
   bounded time, refreshed on demand, and surfaced via `x402WalletReady` / `x402WalletHint` /
@@ -265,7 +276,7 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    │      ┌──────────────────────────────────────────────────────────────┐
    │      │ budget guard:  if totalSpent + cost > budget → skip            │
    │      │                (emit budget_limit; record skipped + reason)    │
-   │      │ context relay: feed the previous agent's output as context     │
+   │      │ context relay: feed the last successful output as context      │
    │      │                into the next agent's input                     │
    │      │ pay + run:     callAgentViaX402(agent, input)                  │
    │      │                  ├─ x402 paid call  → /api/premium/* (Payment Flow) │
@@ -274,6 +285,7 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
    │      └──────────────────────────────────────────────────────────────┘
    │
    │ 3. SUMMARIZE
+   │      outcome (completed | partial | failed), stepCounts,
    │      totalSpent, agentsUsed / agentsSkipped, budgetExhausted,
    │      paymentProtocol (x402 | stellar-xlm | mixed | none), txCount,
    │      per-agent results with txHash + explorerUrl
@@ -281,10 +293,48 @@ orchestrate(task, budget, broadcast)  — src/agents/orchestrator.js
 JSON response  +  orchestrator_complete (SSE)
 ```
 
+### Step and run outcomes (#134)
+
+Every entry in `results[]` answers two independent questions. Definitions live in
+[`outcomes.js`](../src/agents/outcomes.js).
+
+| `executionStatus` | Meaning                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `success`         | The agent produced output.                                                                                  |
+| `failed`          | The agent threw, returned no output, or does not exist. `output` is `null`; `error` is `{ code, message }`. |
+| `skipped`         | The step was deliberately not run (budget guardrail); `reason` says why.                                    |
+
+| `paymentStatus` | Meaning                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| `settled`       | A charge was confirmed, even if execution then failed.               |
+| `pending`       | A charge may have happened; reconciliation is required (#131).       |
+| `failed`        | A payment was attempted and did not settle.                          |
+| `unpaid`        | The step ran but no payment was attempted.                           |
+| `not_attempted` | The step never reached the payment stage (skipped or unknown agent). |
+
+When execution fails, a charge that already happened keeps its settlement, proof and place in
+`payments`, but no new direct payment is started. The step's quote stays reserved in `totalSpent`,
+so a failure never frees budget for extra steps.
+
+The run `outcome` is derived from execution statuses only: `completed` when every step succeeded,
+`partial` when some did, and `failed` when none did (including runs where every step was skipped).
+`stepCounts` holds `{ total, success, failed, skipped }`. `agentsUsed` still counts every step that
+was not skipped, failed ones included.
+
+`outcome` is separate from the run-history `status`, which is the lifecycle: `status: "completed"`
+means orchestration finished, `status: "failed"` means it was aborted by an error. The `status`
+filter of `GET /api/runs` uses the lifecycle. Runs saved before this field existed get an outcome
+derived from their stored steps, or `null` if none were stored.
+
+Failed output is not passed to later steps; they keep the last successful output. A caller of
+`orchestrate()` can opt in with `failedOutputPolicy: 'include'` in the context, which adds a note
+labelled `[FAILED STEP ...]`. The HTTP API always uses the default, `exclude`.
+
 ### Agent Catalog
 
 The orchestrator hires from a fixed catalog defined in [`registry.js`](../src/agents/registry.js);
-prices are enforced by [`pricing.config.js`](../src/pricing.config.js).
+prices are set in [`pricing.config.js`](../src/pricing.config.js) and read by the registry through
+[`pricing.lookup.js`](../src/pricing.lookup.js). The table shows the current configured values.
 
 | Agent       | ID             | Price (USDC) | Model                          |
 | ----------- | -------------- | ------------ | ------------------------------ |

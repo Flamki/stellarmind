@@ -42,6 +42,8 @@ import {
 } from '../src/stellar/wallet.js'
 import { orchestrate } from '../src/agents/orchestrator.js'
 import { InMemoryRunHistoryStore } from '../src/storage/run-history.js'
+// Classic script the dashboard loads before rendering.js; defines `RunOutcome`.
+import '../public/assets/js/run-outcome.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
