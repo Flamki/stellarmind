@@ -241,7 +241,7 @@ async function loadHistoryPage() {
         const task = run.task || 'No task description'
         const taskShort = task.length > 100 ? task.slice(0, 97) + '...' : task
         return `
-          <div class="history-item" tabindex="0" role="button" data-run-id="${escapeHtml(run.id)}" onclick="openRunDetail('${escapeHtml(run.id)}')" onkeydown="if(event.key==='Enter'||event.key===' ') {event.preventDefault(); openRunDetail('${escapeHtml(run.id)}');}">
+          <div class="history-item" tabindex="0" role="button" data-run-id="${escapeHtml(run.id)}" onclick="showPage('history/${escapeHtml(run.id)}')" onkeydown="if(event.key==='Enter'||event.key===' ') {event.preventDefault(); showPage('history/${escapeHtml(run.id)}');}">
             <div class="history-row">
               <div class="history-id"><code>${escapeHtml(run.id)}</code></div>
               <span class="history-status ${statusClass}">${escapeHtml(status)}</span>

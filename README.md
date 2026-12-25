@@ -347,6 +347,7 @@ Storage modes:
 | `npm run preflight`       | Validate readiness (x402, wallets, model, payment path) |
 | `npm run setup`           | Generate/fund Stellar testnet wallets                   |
 | `npm run setup:usdc`      | Add USDC trustlines for settlement                      |
+| `npm run test:browser`    | Test dashboard links and back/forward in Chromium       |
 | `npm run lint`            | Run ESLint against the repository                       |
 | `npm run lint:fix`        | Fix ESLint issues automatically                         |
 | `npm run format`          | Format source and docs with Prettier                    |
