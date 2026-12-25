@@ -22,6 +22,94 @@
     return type ? String(type).replaceAll('_', ' ') : '—'
   }
 
+  const STROOPS_PER_XLM = 10_000_000n
+
+  function parseStroops(value) {
+    if (value === null || value === undefined || value === '') return null
+    if (typeof value === 'bigint') return value >= 0n ? value : null
+    if (typeof value === 'number')
+      return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null
+    const text = String(value).trim()
+    return /^\d+$/.test(text) ? BigInt(text) : null
+  }
+
+  /**
+   * Format integer stroops into a high-precision XLM string without rounding
+   * small nonzero values (e.g. 100 stroops -> "0.00001 XLM", 1 stroop -> "0.0000001 XLM").
+   */
+  function formatStroopsAsXlm(value) {
+    const stroops = parseStroops(value)
+    if (stroops === null) return null
+    if (stroops === 0n) return { display: '0.00 XLM', exact: '0.0000000 XLM', stroops: '0' }
+    const whole = stroops / STROOPS_PER_XLM
+    const frac7 = (stroops % STROOPS_PER_XLM).toString().padStart(7, '0')
+    const trimmed = frac7.replace(/0+$/, '')
+    const compactFrac = trimmed.length === 0 ? '00' : trimmed.length === 1 ? `${trimmed}0` : trimmed
+    return {
+      display: `${whole.toString()}.${compactFrac} XLM`,
+      exact: `${whole.toString()}.${frac7} XLM`,
+      stroops: stroops.toString(),
+    }
+  }
+
+  /**
+   * Format a transaction's Stellar network fee with explicit status for
+   * pending/unknown fees and lossless precision for small XLM amounts (#161).
+   */
+  function formatNetworkFee(txOrFee) {
+    const feeObj =
+      txOrFee?.networkFee && typeof txOrFee.networkFee === 'object' ? txOrFee.networkFee : txOrFee
+    if (feeObj && typeof feeObj === 'object' && typeof feeObj.status === 'string') {
+      if (feeObj.status === 'charged') {
+        const fromStroops = formatStroopsAsXlm(feeObj.stroops)
+        if (fromStroops) {
+          return {
+            status: 'charged',
+            text: fromStroops.display,
+            title: `${fromStroops.exact} (${fromStroops.stroops} stroops)`,
+          }
+        }
+        if (feeObj.display) {
+          return {
+            status: 'charged',
+            text: feeObj.display,
+            title: feeObj.amountExact || feeObj.display,
+          }
+        }
+      }
+      if (feeObj.status === 'pending') {
+        return {
+          status: 'pending',
+          text: 'Pending',
+          title: feeObj.reason
+            ? `Network fee pending (${feeObj.reason})`
+            : 'Network fee pending confirmation',
+        }
+      }
+      if (feeObj.status === 'not_applicable') {
+        return { status: 'not_applicable', text: 'N/A', title: 'No on-chain network fee' }
+      }
+      return {
+        status: 'unknown',
+        text: 'Unknown',
+        title: feeObj.reason
+          ? `Network fee unknown (${feeObj.reason})`
+          : 'Network fee not reported',
+      }
+    }
+
+    const rawStroops = txOrFee?.feeCharged ?? txOrFee?.fee_charged
+    const fromStroops = formatStroopsAsXlm(rawStroops)
+    if (fromStroops) {
+      return {
+        status: 'charged',
+        text: fromStroops.display,
+        title: `${fromStroops.exact} (${fromStroops.stroops} stroops)`,
+      }
+    }
+    return { status: 'unknown', text: 'Unknown', title: 'Network fee not reported' }
+  }
+
   function formatAmount(op) {
     if (op.amount) {
       const num = Number.parseFloat(op.amount)
@@ -89,10 +177,19 @@
         ? ` <small>(showing ${(tx.operations || []).length} of ${d.count})</small>`
         : ''
 
+    const feeInfo = formatNetworkFee(tx)
+    const feeClass =
+      feeInfo.status === 'pending'
+        ? 'tx-fee tx-fee-pending'
+        : feeInfo.status === 'unknown'
+          ? 'tx-fee tx-fee-unknown'
+          : 'tx-fee'
+
     return `<tr data-tx="${escapeHtml(hash)}">
           <td><a href="${escapeHtml(explorerBase + hash)}" target="_blank" rel="noopener" class="tx-hash">${escapeHtml(hash.slice(0, 10))}...${escapeHtml(hash.slice(-6))}</a></td>
           <td>${escapeHtml(d.type)}${failedBadge}${partial}${more}</td>
           <td><span class="tx-amount">${escapeHtml(d.amount)}</span>${arrow}</td>
+          <td><span class="${feeClass}" data-fee-status="${escapeHtml(feeInfo.status)}" title="${escapeHtml(feeInfo.title)}">${escapeHtml(feeInfo.text)}</span></td>
           <td><span class="tx-memo">${escapeHtml(memo)}</span></td>
           <td><span class="tx-time">${escapeHtml(time)}</span></td>
         </tr>`
@@ -153,7 +250,7 @@
     const detail = document.createElement('tr')
     detail.className = 'tx-detail'
     detail.innerHTML =
-      '<td colspan="5"><table class="tx-table"><thead><tr><th>Operation</th><th>Amount</th><th>Direction</th><th>From → To</th></tr></thead><tbody></tbody></table><div class="tx-detail-status" style="padding:8px 0"></div><button type="button" class="btn tx-detail-more" style="display:none">Load more operations</button></td>'
+      '<td colspan="6"><table class="tx-table"><thead><tr><th>Operation</th><th>Amount</th><th>Direction</th><th>From → To</th></tr></thead><tbody></tbody></table><div class="tx-detail-status" style="padding:8px 0"></div><button type="button" class="btn tx-detail-more" style="display:none">Load more operations</button></td>'
     row.after(detail)
 
     const body = detail.querySelector('tbody')
@@ -170,8 +267,10 @@
         body.insertAdjacentHTML('beforeend', renderOperationRows(page.operations))
         loaded += page.operations.length
         const total = page.transaction?.operationCount
+        const feeInfo = formatNetworkFee(page.transaction)
+        const feeSuffix = ` · network fee: ${feeInfo.text}`
         const failed = page.transaction?.successful === false ? ' · transaction failed' : ''
-        status.textContent = `${loaded}${total ? ` of ${total}` : ''} operations${failed}`
+        status.textContent = `${loaded}${total ? ` of ${total}` : ''} operations${feeSuffix}${failed}`
         moreBtn.style.display = page.hasMore ? 'inline-block' : 'none'
       } catch (err) {
         status.textContent = `Could not load operations: ${err.message}`
@@ -186,6 +285,8 @@
 
   root.TxRender = {
     escapeHtml,
+    formatStroopsAsXlm,
+    formatNetworkFee,
     describeTransaction,
     renderTxRow,
     renderOperationRows,

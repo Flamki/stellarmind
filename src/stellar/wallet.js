@@ -3,6 +3,7 @@ import { config } from '../config.js'
 import { explorerTxUrl, getFriendbotUrl } from './network.js'
 import { createSubmissionCoordinator } from './submission-coordinator.js'
 import { createPaymentSender } from './payment-sender.js'
+import { normalizeNetworkFee } from './network-fee.js'
 import { LIST_OPERATIONS_LIMIT, summarizeOperations, withDirection } from './transaction-summary.js'
 
 // One validated profile drives every network fact in this module: Horizon
@@ -211,7 +212,11 @@ const paymentSender = createPaymentSender({
   lookupTransaction: async (hash) => {
     try {
       const record = await server.transactions().transaction(hash).call()
-      return { found: true, ledger: record.ledger_attr ?? record.ledger }
+      return {
+        found: true,
+        ledger: record.ledger_attr ?? record.ledger,
+        feeCharged: record.fee_charged ?? null,
+      }
     } catch (err) {
       if (err?.response?.status === 404) return { found: false }
       throw err
@@ -219,13 +224,14 @@ const paymentSender = createPaymentSender({
   },
   coordinator: submissionCoordinator,
   passphrase: profile.passphrase,
+  feePolicy: config.directTransferFee,
   explorerUrl: (hash) => explorerTxUrl(profile, hash),
   maxAttempts: config.submission.maxAttempts,
   logger: console,
 })
 
-export function sendPayment(senderSecret, recipientPublic, amount, memo = '') {
-  return paymentSender.sendPayment(senderSecret, recipientPublic, amount, memo)
+export function sendPayment(senderSecret, recipientPublic, amount, memo = '', options = {}) {
+  return paymentSender.sendPayment(senderSecret, recipientPublic, amount, memo, options)
 }
 
 /**
@@ -297,6 +303,11 @@ export async function getTransactions(
           memo: tx.memo || null,
           memo_type: tx.memo_type || null,
           feeCharged: tx.fee_charged,
+          networkFee: normalizeNetworkFee({
+            feeCharged: tx.fee_charged,
+            maxFee: tx.max_fee,
+            source: 'horizon_tx',
+          }),
           operationCount: tx.operation_count,
           operation_count: tx.operation_count,
           successful: tx.successful,
@@ -385,6 +396,11 @@ export async function getTransactionOperations(
         memo: tx.memo || null,
         memo_type: tx.memo_type || null,
         feeCharged: tx.fee_charged,
+        networkFee: normalizeNetworkFee({
+          feeCharged: tx.fee_charged,
+          maxFee: tx.max_fee,
+          source: 'horizon_tx',
+        }),
         operationCount: tx.operation_count,
         successful: tx.successful,
         explorerUrl: explorerTxUrl(profile, hash),

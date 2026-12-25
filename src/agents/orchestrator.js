@@ -56,6 +56,12 @@ import {
 } from './settlement.js'
 import { normalizeContent } from './response-normalization.js'
 import {
+  NETWORK_FEE_STATUSES,
+  buildPaymentReceipt,
+  normalizeNetworkFee,
+  summarizeNetworkFees,
+} from '../stellar/network-fee.js'
+import {
   DEFAULT_FAILED_OUTPUT_POLICY,
   countSteps,
   derivePaymentStatus,
@@ -213,12 +219,19 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
         const txHash = extractTxHash(settle)
         const settlementFailed =
           settle?.success === false || Boolean(settle?.error || settle?.errorReason)
+        let networkFee
         if (settlementFailed) {
           const reason = settle?.errorReason || settle?.error || 'x402 settlement failed'
           // The settlement header is definitive evidence that nothing was
           // charged, which is exactly what makes this a terminal failure.
           paymentAttempt = failPaymentAttempt(paymentAttempt, 'x402_settlement_reported_failure')
           x402FailureReason = reason
+          networkFee = normalizeNetworkFee({
+            status: NETWORK_FEE_STATUSES.NOT_APPLICABLE,
+            payer: 'facilitator',
+            source: 'x402_facilitator',
+            reason: 'x402_settlement_failed',
+          })
           logger.warn('x402_settlement_reported_failure', {
             correlationId: context.correlationId,
             agentId: agent.id,
@@ -227,6 +240,21 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
           })
         } else {
           const verification = txHash ? 'verified' : 'unverified'
+          const reportedX402Fee =
+            settle?.feeCharged ?? settle?.fee_charged ?? settle?.networkFeeStroops ?? null
+          networkFee =
+            reportedX402Fee !== null && reportedX402Fee !== undefined
+              ? normalizeNetworkFee({
+                  feeCharged: reportedX402Fee,
+                  payer: 'facilitator',
+                  source: 'x402_settlement_header',
+                })
+              : normalizeNetworkFee({
+                  status: NETWORK_FEE_STATUSES.UNKNOWN,
+                  payer: 'facilitator',
+                  source: 'x402_facilitator',
+                  reason: 'facilitator_fee_not_reported',
+                })
           // x402 settles the quoted USDC price in USDC.
           settlement = buildSettlement(quote, {
             method: 'x402',
@@ -256,12 +284,19 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
             network: settlement.network,
             quotedAmount: quote.amount,
             quotedAsset: quote.asset,
+            networkFee,
             verification,
             txHash: txHash || null,
             explorerUrl: buildExplorerUrl(txHash),
             timestamp: new Date().toISOString(),
           })
         }
+
+        const receipt = buildPaymentReceipt({
+          quote,
+          settlement: !settlementFailed ? settlement : null,
+          networkFee,
+        })
 
         // A 2xx that carries an error and no result is a failed execution. Any
         // settlement above already happened, so it is still reported (#134).
@@ -319,6 +354,11 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
           paymentReconciliationRequired: false,
           quote,
           settlement,
+          quotedServiceCharge: receipt.quotedServiceCharge,
+          settledTransfer: receipt.settledTransfer,
+          networkFee,
+          feeCharged: networkFee.stroops,
+          receipt,
           quotedAmount: quote.amount,
           quotedAsset: quote.asset,
           quotedIssuer: quote.issuer,
@@ -580,6 +620,55 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
       settlement,
     })
   }
+  let networkFee
+  if (paymentResult.networkFee && typeof paymentResult.networkFee === 'object') {
+    networkFee = paymentResult.networkFee
+  } else if (paymentResult.success) {
+    const reportedFee = paymentResult.feeCharged ?? paymentResult.fee_charged ?? null
+    networkFee =
+      reportedFee !== null && reportedFee !== undefined
+        ? normalizeNetworkFee({
+            feeCharged: reportedFee,
+            payer: 'orchestrator',
+            source: 'direct_payment',
+          })
+        : normalizeNetworkFee({
+            status: NETWORK_FEE_STATUSES.UNKNOWN,
+            payer: 'orchestrator',
+            source: 'direct_payment',
+            reason: 'ledger_fee_not_reported',
+          })
+  } else if (paymentReconciliationRequired || paymentResult.outcome === 'unknown') {
+    networkFee = normalizeNetworkFee({
+      status: NETWORK_FEE_STATUSES.PENDING,
+      payer: paymentReconciliationRequired ? 'facilitator' : 'orchestrator',
+      source: 'payment_pending',
+      reason: paymentReconciliationRequired
+        ? 'payment_reconciliation_pending'
+        : 'submission_uncertain',
+    })
+  } else if (reconciledX402Settlement) {
+    networkFee = normalizeNetworkFee({
+      status: NETWORK_FEE_STATUSES.UNKNOWN,
+      payer: 'facilitator',
+      source: 'x402_reconciled',
+      reason: 'facilitator_fee_not_reported',
+    })
+  } else {
+    networkFee = normalizeNetworkFee({
+      status: NETWORK_FEE_STATUSES.NOT_APPLICABLE,
+      payer: null,
+      source: 'unpaid',
+      reason: 'no_onchain_transfer',
+    })
+  }
+
+  const receipt = buildPaymentReceipt({
+    quote,
+    settlement: settled ? settlement : null,
+    networkFee,
+  })
+
   return {
     result,
     executionStatus: executionError ? 'failed' : 'success',
@@ -600,9 +689,14 @@ async function callAgentViaX402(agent, input, broadcastFn, context = {}) {
     provenance: capturedProvenance,
     paymentAttempt,
     paymentReconciliationRequired,
-    // Quote vs settlement, kept explicitly separate (#130).
+    // Quote, settled transfer, and Stellar network fee kept explicitly separate (#130, #161).
     quote,
     settlement: settled ? settlement : null,
+    quotedServiceCharge: receipt.quotedServiceCharge,
+    settledTransfer: receipt.settledTransfer,
+    networkFee,
+    feeCharged: networkFee.stroops,
+    receipt,
     quotedAmount: quote.amount,
     quotedAsset: quote.asset,
     quotedIssuer: quote.issuer,
@@ -960,6 +1054,11 @@ Respond ONLY with valid JSON (no markdown, no code fences):
       settledIssuer: agentResponse.settledIssuer ?? null,
       settledNetwork: agentResponse.settledNetwork ?? null,
       settledAmountExact: agentResponse.settledAmountExact || null,
+      quotedServiceCharge: agentResponse.quotedServiceCharge || null,
+      settledTransfer: agentResponse.settledTransfer || null,
+      networkFee: agentResponse.networkFee || null,
+      feeCharged: agentResponse.feeCharged ?? null,
+      receipt: agentResponse.receipt || null,
       paidVia: agentResponse.paidVia,
       paymentSuccess: agentResponse.paymentSuccess,
       txHash: agentResponse.txHash || null,
@@ -1028,6 +1127,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
         network: agentResponse.settledNetwork,
         quotedAmount: agentResponse.quotedAmount,
         quotedAsset: agentResponse.quotedAsset,
+        networkFee: agentResponse.networkFee || null,
         method: agentResponse.paidVia,
         settlementPolicy: agentResponse.settlement?.policy || null,
         txHash: agentResponse.txHash,
@@ -1046,6 +1146,9 @@ Respond ONLY with valid JSON (no markdown, no code fences):
   // USDC total: there is no conversion policy in this repository (#130).
   const settledTotals = summarizeSettledTotals(payments.map((payment) => payment.settlement))
   const settledSummary = formatSettledTotals(settledTotals)
+  // Stellar network fees are aggregated in native XLM stroops and kept strictly
+  // separate from marketplace quotes and settled service transfers (#161).
+  const networkFeeSummary = summarizeNetworkFees(payments.map((payment) => payment.networkFee))
   const quotedTotal = formatAmount(totalSpent)
   const paymentAttemptSummary = summarizePaymentAttempts(paymentAttempts)
   const pendingPaymentCount = paymentAttempts.filter(
@@ -1069,6 +1172,7 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     quotedTotalExact: totalSpent.toJSON(),
     settledTotals,
     settledSummary,
+    networkFeeSummary,
     settlementConversionPolicy: SETTLEMENT_CONVERSION_POLICY,
     agentsUsed: countUsed(results),
     agentsSkipped: countSkipped(results),
@@ -1104,6 +1208,8 @@ Respond ONLY with valid JSON (no markdown, no code fences):
     // USDC are never added together.
     settledTotals,
     settledSummary,
+    networkFeeSummary,
+    directTransferFeePolicy: config.directTransferFee,
     settledPaymentCount: successfulPayments.length,
     settlementConversionPolicy: SETTLEMENT_CONVERSION_POLICY,
     budgetExhausted,

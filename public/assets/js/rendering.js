@@ -19,6 +19,50 @@ function formatSettlementLabel(item) {
   return 'unsettled'
 }
 
+/**
+ * Format integer stroops into XLM without rounding small values to 0.00 (#161).
+ */
+function formatFeeStroopsXlm(raw) {
+  if (raw === null || raw === undefined || raw === '') return null
+  const text = String(raw).trim()
+  if (!/^\d+$/.test(text)) return null
+  const stroops = BigInt(text)
+  if (stroops === 0n) return '0.00 XLM'
+  const whole = stroops / 10_000_000n
+  const frac7 = (stroops % 10_000_000n).toString().padStart(7, '0')
+  const trimmed = frac7.replace(/0+$/, '')
+  const compact = trimmed.length === 0 ? '00' : trimmed.length === 1 ? `${trimmed}0` : trimmed
+  return `${whole.toString()}.${compact} XLM`
+}
+
+/** Format a single payment's Stellar network fee distinctly from service charges (#161). */
+function formatNetworkFeeLabel(item) {
+  const fee = item?.networkFee
+  if (fee && typeof fee === 'object') {
+    if (fee.status === 'charged') {
+      const formatted = formatFeeStroopsXlm(fee.stroops)
+      if (formatted) return formatted
+      if (fee.display) return fee.display
+    }
+    if (fee.status === 'pending') return 'fee pending'
+    if (fee.status === 'not_applicable') return 'no fee'
+    return 'fee unknown'
+  }
+  const fromRaw = formatFeeStroopsXlm(item?.feeCharged)
+  return fromRaw || 'fee unknown'
+}
+
+/** Format run-level network fee summary separately from quoted/settled charges (#161). */
+function formatNetworkFeeSummary(summary) {
+  if (!summary || typeof summary !== 'object') return 'unknown'
+  if (summary.summary) return summary.summary
+  if (summary.totalStroops) {
+    const formatted = formatFeeStroopsXlm(summary.totalStroops)
+    if (formatted) return formatted
+  }
+  return 'none'
+}
+
 function setResultTag(text, tone = '') {
   const tag = document.getElementById('result-tag')
   tag.textContent = text
@@ -120,9 +164,10 @@ function showResult(r) {
   for (const x of r.results || []) {
     const settlement = formatSettlementLabel(x)
     const provenanceLabel = formatProvenanceLabel(x.provenance)
+    const feePart = x.networkFee || x.feeCharged ? `; network fee ${formatNetworkFeeLabel(x)}` : ''
     details += RunOutcome.stepDetails(
       x,
-      `${x.agentName} ${provenanceLabel ? `${provenanceLabel} ` : ''}(quoted ${x.cost} ${x.currency}; settled ${settlement})`,
+      `${x.agentName} ${provenanceLabel ? `${provenanceLabel} ` : ''}(quoted ${x.cost} ${x.currency}; settled ${settlement}${feePart})`,
       settlement
     )
   }
@@ -145,6 +190,7 @@ function showResult(r) {
     <div class="chip">Agents: <span class="v">${RunOutcome.countsLabel(counts)}</span></div>
     <div class="chip">Quoted: <span class="v">${r.quotedTotal || r.totalSpent || '0'} USDC</span></div>
     <div class="chip">Settled: <span class="v">${formatAssetTotals(r.settledTotals)}</span></div>
+    ${r.networkFeeSummary ? `<div class="chip">Network Fees: <span class="v">${formatNetworkFeeSummary(r.networkFeeSummary)}</span></div>` : ''}
     <div class="chip">TXs: <span class="v">${r.txCount || 0}</span></div>
     <div class="chip">Protocol: <span class="v">${r.paymentProtocol || 'stellar'}</span></div>
     <div class="chip">Time: <span class="v">${r.elapsed || '-'}</span></div>
@@ -387,8 +433,17 @@ function renderRunDetail(run) {
           p.amount !== undefined && p.amount !== null
             ? `${p.amount} ${p.asset || ''}`.trim()
             : 'amount not recorded'
+        const quoted =
+          p.quotedServiceCharge?.amount !== undefined && p.quotedServiceCharge?.amount !== null
+            ? `${p.quotedServiceCharge.amount} ${p.quotedServiceCharge.asset || 'USDC'}`
+            : p.quotedAmount
+              ? `${p.quotedAmount} ${p.quotedAsset || 'USDC'}`
+              : null
+        const feeText = p.networkFee || p.feeCharged ? formatNetworkFeeLabel(p) : null
         return `<div class="payment-item">
-          <span>${escapeHtml(settled)}</span>
+          ${quoted ? `<span>Service: ${escapeHtml(quoted)}</span>` : ''}
+          <span>Settled: ${escapeHtml(settled)}</span>
+          ${feeText ? `<span>Network fee: ${escapeHtml(feeText)}</span>` : ''}
           <span>${escapeHtml(p.method || 'unknown')}</span>
           <a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(hash.slice(0, 12))}...${escapeHtml(hash.slice(-8))}</a>
         </div>`
