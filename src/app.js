@@ -504,6 +504,9 @@ export function createApp(dependencies = {}) {
         storage: config.runHistoryStorage,
         file: config.runHistoryStorage === 'file' ? config.runHistoryFile : null,
         maxRuns: config.runHistoryMaxRuns,
+        maxActiveRuns: config.runHistoryMaxActiveRuns,
+        maxTerminalEvents: config.runHistoryMaxTerminalEvents,
+        maxTerminalEventBytes: config.runHistoryMaxTerminalEventBytes,
       },
     })
   })

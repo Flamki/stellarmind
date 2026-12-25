@@ -253,6 +253,9 @@ export function toRunSummary(run) {
       elapsed: summary.elapsed ?? null,
     },
     eventCount: Array.isArray(run.events) ? run.events.length : 0,
+    // True when retention dropped older events: eventCount is then a bounded
+    // count, not the run's full event history (issue #138).
+    eventsTruncated: Boolean(run.eventsTruncated),
     runUrl: `/api/runs/${encodeURIComponent(run.id)}`,
   }
 }

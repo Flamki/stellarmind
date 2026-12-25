@@ -100,7 +100,22 @@ export const config = {
   runHistoryFile: process.env.RUN_HISTORY_FILE
     ? path.resolve(process.env.RUN_HISTORY_FILE)
     : path.join(repoRoot, 'data', 'run-history.json'),
+  // Retained terminal runs only (issue #138). Active runs are never evicted by
+  // this limit; they are bounded by admission instead.
   runHistoryMaxRuns: Math.max(10, toNumberOr(process.env.RUN_HISTORY_MAX_RUNS, 200)),
+  // Active-run admission: a new run is rejected with 503
+  // ACTIVE_RUN_CAPACITY_EXCEEDED rather than evicting work still in flight.
+  runHistoryMaxActiveRuns: Math.max(1, toNumberOr(process.env.RUN_HISTORY_MAX_ACTIVE_RUNS, 50)),
+  // Bounds on one terminal run's event history (count and serialized UTF-8
+  // bytes). Truncation is marked on the run; summary and txProofs stay intact.
+  runHistoryMaxTerminalEvents: Math.max(
+    1,
+    toNumberOr(process.env.RUN_HISTORY_MAX_TERMINAL_EVENTS, 500)
+  ),
+  runHistoryMaxTerminalEventBytes: Math.max(
+    1024,
+    toNumberOr(process.env.RUN_HISTORY_MAX_TERMINAL_EVENT_BYTES, 512 * 1024)
+  ),
   // Retention window for Idempotency-Key -> run mappings (default 24h).
   idempotencyTtlMs: Math.max(1000, toNumberOr(process.env.IDEMPOTENCY_TTL_MS, 24 * 60 * 60 * 1000)),
 

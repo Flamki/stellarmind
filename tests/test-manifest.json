@@ -35,6 +35,7 @@
     "tests/pricing.integration.test.js",
     "tests/pricing.validator.test.js",
     "tests/run-history-recovery.test.js",
+    "tests/run-history-retention.test.js",
     "tests/run-history-write-queue.test.js",
     "tests/run-history-schema.test.js",
     "tests/security.integration.test.js",
