@@ -43,6 +43,7 @@
     "test:readiness": "node tests/wallet-readiness.test.js",
     "test:submission": "node tests/submission-coordinator.test.js",
     "test:operations": "node tests/transaction-operations.test.js",
+    "test:browser": "node tests/dashboard-navigation.test.js",
     "test:queue": "node tests/admission-queue.test.js && node tests/admission-queue.integration.test.js"
   },
   "keywords": [

@@ -49,7 +49,7 @@ public/
 
 | File               | Purpose          | Lines | Responsibility                                             |
 | ------------------ | ---------------- | ----- | ---------------------------------------------------------- |
-| `navigation.js`    | Page routing     | ~20   | `showPage()` - switches active page and updates sidebar    |
+| `navigation.js`    | Page routing     | ~90   | `applyRoute()` - shows the page or run named in the URL    |
 | `budget.js`        | Budget control   | ~15   | Budget slider event listener and display update            |
 | `agents.js`        | Agent management | ~60   | `loadAgents()`, `loadAgentPage()`, `highlightAgent()`      |
 | `wallet.js`        | Wallet data      | ~40   | `loadWallets()` - fetches and displays balances            |
@@ -137,6 +137,21 @@ init.js
 │   └── agents.js
 └── (periodic wallet refresh)
 ```
+
+## Dashboard Routes
+
+The URL hash names the visible page, so links, refresh and browser back/forward work without server
+routes. `navigation.js` reads it on load and on every `hashchange`.
+
+| URL                                                   | Opens                           |
+| ----------------------------------------------------- | ------------------------------- |
+| `/` or `/#orchestrator`                               | Task Orchestrator               |
+| `/#agents`, `/#status`, `/#transactions`, `/#history` | That page                       |
+| `/#history/<runId>`                                   | Run History with that run open  |
+| Anything else                                         | Task Orchestrator, URL replaced |
+
+Navigate with a link to the hash or `showPage(route)`; do not toggle `.active` directly.
+`npm run test:browser` covers these routes.
 
 ## API Integration Points
 

@@ -14,6 +14,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <link rel="stylesheet" href="/assets/css/pages.css" />
     <style>
       *,
       *::before,
@@ -163,6 +164,7 @@
         transition: var(--tr);
         border: 1px solid transparent;
         user-select: none;
+        text-decoration: none;
       }
 
       .sb-item:hover {
@@ -340,6 +342,7 @@
         font-size: 15px;
         font-weight: 700;
         letter-spacing: -0.2px;
+        outline: none;
       }
 
       .topbar-pills {
@@ -1349,23 +1352,23 @@
 
       <nav class="sb-nav">
         <div class="sb-label">Platform</div>
-        <div class="sb-item active" onclick="showPage('orchestrator')" data-page="orchestrator">
+        <a class="sb-item active" href="#orchestrator" data-page="orchestrator">
           <span class="i">🎯</span> Orchestrator
-        </div>
-        <div class="sb-item" onclick="showPage('agents')" data-page="agents">
+        </a>
+        <a class="sb-item" href="#agents" data-page="agents">
           <span class="i">🤖</span> Agent Registry
           <span class="cnt" id="nav-cnt">4</span>
-        </div>
-        <div class="sb-item" onclick="showPage('status')" data-page="status">
+        </a>
+        <a class="sb-item" href="#status" data-page="status">
           <span class="i">📊</span> API Status
-        </div>
-        <div class="sb-item" onclick="showPage('transactions')" data-page="transactions">
+        </a>
+        <a class="sb-item" href="#transactions" data-page="transactions">
           <span class="i">🔗</span> Transactions
           <span class="cnt" id="tx-cnt">—</span>
-        </div>
-        <div class="sb-item" onclick="showPage('history')" data-page="history">
+        </a>
+        <a class="sb-item" href="#history" data-page="history">
           <span class="i">📝</span> Run History
-        </div>
+        </a>
 
         <div class="sb-label">Agents</div>
       </nav>
@@ -1393,7 +1396,7 @@
     <!-- ═══ MAIN CONTENT ═══ -->
     <div class="main">
       <div class="topbar">
-        <div class="topbar-title" id="topbar-title">Task Orchestrator</div>
+        <div class="topbar-title" id="topbar-title" tabindex="-1">Task Orchestrator</div>
         <div class="topbar-pills">
           <div class="pill"><span class="pd"></span> Stellar Testnet</div>
           <div class="pill"><span class="pd"></span> Claude AI</div>
@@ -1906,6 +1909,7 @@
             >
               <h2 style="margin: 0; font-size: 18px">Run Details</h2>
               <button
+                id="history-detail-close"
                 onclick="closeRunDetail()"
                 class="btn"
                 style="padding: 6px 12px; font-size: 12px"
@@ -2077,17 +2081,13 @@
 
     <script src="/assets/js/tx-render.js"></script>
     <script src="/assets/js/run-outcome.js"></script>
+    <script src="/assets/js/pages.js"></script>
+    <script src="/assets/js/rendering.js"></script>
+    <script src="/assets/js/navigation.js"></script>
     <script>
       let evCnt = 0,
         isRunning = false
       let activeRun = null
-      const pageTitles = {
-        orchestrator: 'Task Orchestrator',
-        agents: 'Agent Registry',
-        status: 'API Status',
-        transactions: 'Transactions',
-        history: 'Run History',
-      }
 
       function setResultTag(text, tone = '') {
         const tag = document.getElementById('result-tag')
@@ -2263,18 +2263,6 @@
             break
         }
         renderLiveChips(activeRun)
-      }
-
-      // ─── Page Nav ───
-      function showPage(id) {
-        document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'))
-        document.getElementById(`page-${id}`).classList.add('active')
-        document.querySelectorAll('.sb-item').forEach((i) => i.classList.remove('active'))
-        document.querySelector(`.sb-item[data-page="${id}"]`).classList.add('active')
-        document.getElementById('topbar-title').textContent = pageTitles[id] || id
-        if (id === 'agents') loadAgentPage()
-        if (id === 'status') loadStatusPage()
-        if (id === 'transactions') loadTxPage()
       }
 
       // ─── Budget Slider ───
