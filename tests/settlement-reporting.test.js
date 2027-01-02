@@ -392,7 +392,9 @@ await test('mixed run: USDC and XLM settle separately, not as one total', async 
   const { result, events } = await runScenario({
     task: 'mixed',
     subtasks: twoStepPlan,
-    x402Fetch: stubX402Fetch((url) => (url.includes('research') ? 'x402-settled' : 'reject')),
+    x402Fetch: stubX402Fetch((url) =>
+      url.includes('/api/premium/research') ? 'x402-settled' : 'reject'
+    ),
     sendPayment: async () => ({
       success: true,
       txHash: 'xlm-fallback-tx',
