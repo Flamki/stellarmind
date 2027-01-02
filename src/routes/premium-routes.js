@@ -1,6 +1,24 @@
 import { validatePremiumQuery } from '../requestValidation.js'
 
 /**
+ * Agent services return `{ text, provenance }` (#153); test stubs and older
+ * callers may still return a plain string. Normalize to the response text
+ * while keeping provenance when the service provides it.
+ */
+function normalizeAgentResult(result) {
+  if (
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    typeof result.text === 'string'
+  ) {
+    return { text: result.text, provenance: result.provenance || null }
+  }
+  if (typeof result === 'string') return { text: result, provenance: null }
+  return { text: result == null ? '' : String(result), provenance: null }
+}
+
+/**
  * Registers the four premium GET handlers.
  *
  * This module is the sole owner of the premium routes (issue #128): the
@@ -47,12 +65,13 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runResearch(topic)
+      const { text: result, provenance } = normalizeAgentResult(await runResearch(topic))
       broadcast({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Research Agent`,
         agentId: 'research-bot',
         resultPreview: result.substring(0, 150),
+        ...(provenance ? { provenance } : {}),
         cost,
         timestamp: new Date().toISOString(),
       })
@@ -60,6 +79,7 @@ export function registerPremiumRoutes(app, deps = {}) {
         agent: 'research-bot',
         topic,
         result,
+        ...(provenance ? { provenance } : {}),
         model: MODEL_LABELS.research,
         cost: `${cost} USDC`,
         paidVia: 'x402',
@@ -82,18 +102,20 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runSummary(text)
+      const { text: result, provenance } = normalizeAgentResult(await runSummary(text))
       broadcast({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Summary Agent`,
         agentId: 'summary-bot',
         resultPreview: result.substring(0, 150),
+        ...(provenance ? { provenance } : {}),
         cost,
         timestamp: new Date().toISOString(),
       })
       res.json({
         agent: 'summary-bot',
         result,
+        ...(provenance ? { provenance } : {}),
         model: MODEL_LABELS.summary,
         cost: `${cost} USDC`,
         paidVia: 'x402',
@@ -116,12 +138,13 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runAnalysis(topic)
+      const { text: result, provenance } = normalizeAgentResult(await runAnalysis(topic))
       broadcast({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Analysis Agent`,
         agentId: 'analyst-bot',
         resultPreview: result.substring(0, 150),
+        ...(provenance ? { provenance } : {}),
         cost,
         timestamp: new Date().toISOString(),
       })
@@ -129,6 +152,7 @@ export function registerPremiumRoutes(app, deps = {}) {
         agent: 'analyst-bot',
         topic,
         result,
+        ...(provenance ? { provenance } : {}),
         model: MODEL_LABELS.analysis,
         cost: `${cost} USDC`,
         paidVia: 'x402',
@@ -151,12 +175,13 @@ export function registerPremiumRoutes(app, deps = {}) {
         cost,
         timestamp: new Date().toISOString(),
       })
-      const result = await runCode(prompt)
+      const { text: result, provenance } = normalizeAgentResult(await runCode(prompt))
       broadcast({
         type: 'agent_response',
         agent: `${priceInfo.emoji} Code Agent`,
         agentId: 'code-bot',
         resultPreview: result.substring(0, 150),
+        ...(provenance ? { provenance } : {}),
         cost,
         timestamp: new Date().toISOString(),
       })
@@ -164,6 +189,7 @@ export function registerPremiumRoutes(app, deps = {}) {
         agent: 'code-bot',
         prompt,
         result,
+        ...(provenance ? { provenance } : {}),
         model: MODEL_LABELS.code,
         cost: `${cost} USDC`,
         paidVia: 'x402',

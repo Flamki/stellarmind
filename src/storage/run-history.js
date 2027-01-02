@@ -199,10 +199,19 @@ function normalizeRunRecord(run) {
           ? run.results
           : null
 
+  const activeWithoutResults =
+    run.results === null && (run.status === 'running' || run.status === 'interrupted')
+  const normalizedResults = Array.isArray(run.results)
+    ? run.results
+    : activeWithoutResults
+      ? null
+      : (outputFromRun ?? [])
+  const paymentAttempts = Array.isArray(run.paymentAttempts) ? run.paymentAttempts : []
+
   const normalized = {
     ...run,
     plan: run.plan ?? run.result?.plan ?? null,
-    results: Array.isArray(run.results) ? run.results : (outputFromRun ?? []),
+    results: normalizedResults,
     output: outputFromRun ?? null,
     error: run.error ?? null,
     summary: run.summary ?? null,
@@ -212,6 +221,9 @@ function normalizeRunRecord(run) {
     // Always a boolean: a client must be able to tell "nothing was dropped"
     // from "this field is simply absent" (issue #138).
     eventsTruncated: run.eventsTruncated === true,
+    paymentAttempts,
+    pendingPaymentAttempts: selectPendingAttempts(paymentAttempts),
+    paymentAttemptSummary: summarizePaymentAttempts(paymentAttempts),
   }
 
   normalized.outcome = resolveRunOutcome(run, normalized.results)
@@ -480,6 +492,7 @@ export class InMemoryRunHistoryStore {
     if (!run || !attempt) return null
     run.paymentAttempts = upsertPaymentAttempt(run.paymentAttempts, attempt)
     run.pendingPaymentAttempts = selectPendingAttempts(run.paymentAttempts)
+    run.paymentAttemptSummary = summarizePaymentAttempts(run.paymentAttempts)
     run.updatedAt = new Date().toISOString()
     return attempt
   }

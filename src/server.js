@@ -13,10 +13,13 @@ import { HTTPFacilitatorClient } from '@x402/core/server'
 import { ExactStellarScheme } from '@x402/stellar/exact/server'
 
 // ─── Validate Pricing Configuration at Startup ──────────────
-const pricingValidation = validateAll(pricingConfig, {
-  network: config.network,
-  payTo: config.serverAddress,
-})
+// x402 compatibility (network + payTo) only applies when the paywall is
+// enabled; without SERVER_STELLAR_ADDRESS the server intentionally runs in
+// disabled-x402 mode.
+const pricingValidation = validateAll(
+  pricingConfig,
+  config.serverAddress ? { network: config.network, payTo: config.serverAddress } : null
+)
 
 if (!pricingValidation.valid) {
   logger.error('pricing_config_validation_failed', { errors: pricingValidation.errors })

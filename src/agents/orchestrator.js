@@ -976,9 +976,7 @@ Each step gets a unique "stepId" (e.g. "step-0", "step-1"). "dependsOn" lists ON
     // Implicit sequential steps keep the #134 relay: the last successful
     // output is reused and a failed step never skips the next one. Explicit
     // `dependsOn` references use the #147 dependency contract below.
-    const failedDeps = implicitDependencies
-      ? []
-      : failedDependenciesFor(dependsOn, outputsByStepId)
+    const failedDeps = implicitDependencies ? [] : failedDependenciesFor(dependsOn, outputsByStepId)
     const dependencyContext = implicitDependencies
       ? {
           text: accumulatedContext,

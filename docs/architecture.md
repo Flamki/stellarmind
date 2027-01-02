@@ -352,11 +352,10 @@ Each plan step carries a stable `stepId` (generated as `step-<index>` when omitt
   `omitted`, `truncated`, `failed`, `hasSignals`). When any signal is present, a
   `dependency_context_notice` SSE event is emitted.
 - **Failure policy.** For explicitly declared dependencies, `onDependencyFailure` is `'skip'`
-  (default) or `'continue'`, applied before any agent or payment call. `skip` records a skipped
-  step (`dependency_skip` event) without charging. `continue` runs the step with an explicit
-  placeholder for the failed dependency in the notice. Failed or skipped outputs are never
-  included as context, so error text cannot leak into later steps. Execution stays sequential in
-  this increment.
+  (default) or `'continue'`, applied before any agent or payment call. `skip` records a skipped step
+  (`dependency_skip` event) without charging. `continue` runs the step with an explicit placeholder
+  for the failed dependency in the notice. Failed or skipped outputs are never included as context,
+  so error text cannot leak into later steps. Execution stays sequential in this increment.
 
 ### Agent Catalog
 
