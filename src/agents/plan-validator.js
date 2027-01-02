@@ -65,9 +65,12 @@ function hasCycle(dependsOnByStepId) {
 /**
  * Validates a raw parsed plan object and returns a normalized, safe plan.
  * @param {*} rawPlan - parsed JSON (or fallback-built) plan
+ * @param {{ allowUnknownAgents?: boolean }} [options] - internal callers may
+ *   pass `allowUnknownAgents` so an unknown agent becomes a failed step with
+ *   `AGENT_NOT_FOUND` at execution time instead of rejecting the whole plan
  * @returns {{ valid: true, plan: { plan: string, subtasks: Array } } | { valid: false, reason: string }}
  */
-export function validatePlan(rawPlan) {
+export function validatePlan(rawPlan, options = {}) {
   if (!rawPlan || typeof rawPlan !== 'object' || Array.isArray(rawPlan)) {
     return { valid: false, reason: 'plan_not_object' }
   }
@@ -94,7 +97,10 @@ export function validatePlan(rawPlan) {
       return { valid: false, reason: `subtask_${i}_not_object` }
     }
 
-    if (typeof raw.agentId !== 'string' || !getAgentById(raw.agentId)) {
+    if (
+      typeof raw.agentId !== 'string' ||
+      (!options.allowUnknownAgents && !getAgentById(raw.agentId))
+    ) {
       return { valid: false, reason: `subtask_${i}_unknown_agent` }
     }
 

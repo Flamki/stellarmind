@@ -846,9 +846,11 @@ export async function orchestrate(task, budget, broadcastFn, context = {}) {
     await new Promise((resolve) => setTimeout(resolve, context.initialDelayMs))
   }
   if (context.plan) {
-    // Caller-supplied plans go through the exact same validation (including
-    // unknown/forward/cyclic dependency checks) before any step executes.
-    const validation = validatePlan(context.plan)
+    // Caller-supplied plans go through dependency validation (unknown,
+    // forward, cyclic, duplicates) before any step executes. Unknown agents
+    // are allowed through here so they become failed `AGENT_NOT_FOUND` steps
+    // at execution time, preserving the internal/legacy caller contract.
+    const validation = validatePlan(context.plan, { allowUnknownAgents: true })
     if (!validation.valid) throw planValidationError(validation)
     plan = validation.plan
     planningUsageEntry = recordUsageEntry('planning', null, null)
